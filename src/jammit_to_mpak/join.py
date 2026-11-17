@@ -7,6 +7,7 @@ without a gap. A track that a part lacks (Jammit only has some stems for some pa
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import re
 import subprocess
@@ -79,6 +80,66 @@ def _extract(zf: zipfile.ZipFile, name: str, dst: Path) -> Path:
 
 def _read_json(zf: zipfile.ZipFile, name: str) -> dict:
     return json.loads(zf.read(name).decode("utf-8"))
+
+
+def _join_tones(parts: list[_Part], tl: str, report) -> tuple[dict | None, dict[str, bytes]]:
+    """The tone files of the parts as one (SPEC section 7, "Tone file"), and the patch files that they name.
+
+    A part of the tone file (one performer) is the same performer in every song part when its instrument, stem and track name
+    agree. Each song part's changes move by the part's offset. A patch is the same patch when its name, notes and files
+    agree, and keeps one id; a different patch that has an id already taken gets a new one. A patch file whose name is
+    taken by different bytes is stored under a name with its hash.
+    """
+    merged: dict[tuple, dict] = {}
+    identities: dict[tuple, dict[tuple, str]] = {}
+    files: dict[str, bytes] = {}
+    for part in parts:
+        r = next((x for x in part.manifest["recordings"] if x["id"] == tl), None)
+        if not r or "tones" not in r:
+            continue
+        for tp in _read_json(part.zf, r["tones"]).get("parts", []):
+            key = (tp.get("instrument"), tp.get("stem"), tp.get("trackName"))
+            out = merged.setdefault(key, {k: tp[k] for k in ("instrument", "stem", "track", "trackName") if k in tp}
+                                    | {"patches": [], "changes": []})
+            known = identities.setdefault(key, {})
+            remap: dict[str, str] = {}
+            for original in tp.get("patches", []):
+                patch = copy.deepcopy(original)
+                for f in patch.get("files", []):
+                    name = f["path"]
+                    if Path(name).is_absolute() or ".." in Path(name).parts or not name.startswith("tones/"):
+                        raise JoinError(f"{part.path.name}: unsafe patch file path in the tone file: {name}")
+                    data = part.zf.read(name)
+                    if files.get(name, data) != data:
+                        stem, dot, ext = name.rpartition(".")
+                        name = f"{stem}-{hashlib.sha256(data).hexdigest()[:8]}{dot}{ext}"
+                        f["path"] = name
+                    files[name] = data
+                    f.setdefault("size", len(data))
+                    f.setdefault("sha256", hashlib.sha256(data).hexdigest())
+                identity = (patch["name"], patch.get("notes"), tuple((f["format"], f["sha256"]) for f in patch.get("files", [])))
+                if identity not in known:
+                    taken = {x["id"] for x in out["patches"]}
+                    new_id, n = patch["id"], 2
+                    while new_id in taken:
+                        new_id, n = f"{patch['id']}-{n}", n + 1
+                    patch["id"] = new_id
+                    out["patches"].append(patch)
+                    known[identity] = new_id
+                remap[original["id"]] = known[identity]
+            for c in tp.get("changes", []):
+                c = copy.deepcopy(c)
+                c["patch"] = remap[c["patch"]]
+                if "timeMs" in c:
+                    c["timeMs"] += part.offset_ms
+                if "page" in c:  # the parts' PDFs are appended, so a page moves like a sync point's
+                    c["page"] += part.page_offset
+                out["changes"].append(c)
+    if not merged:
+        return None, {}
+    report.carried.append(f"tones: {sum(len(p['changes']) for p in merged.values())} changes, "
+                          f"{sum(len(p['patches']) for p in merged.values())} patches")
+    return {"version": 1, "parts": list(merged.values())}, files
 
 
 def _join_audio(files: list[Path | None], seg_samples: list[int], rate: int, dst: Path, fmt: str) -> None:
@@ -275,19 +336,25 @@ def join(inputs: list[Path], output: Path, title: str | None = None) -> JoinRepo
                 sync_out[sid] = (name, merged)
                 report.carried.append(f"sync '{sid}': {len(merged['points'])} points")
 
+            tones_doc, patch_files = _join_tones(parts, tl, report)
+
             # --- manifest
             integrity: dict[str, dict] = {}
             entries: list[tuple[str, Path | bytes, bool]] = []
 
             def add_json(name: str, doc: dict) -> None:
                 data = json.dumps(doc, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
-                import hashlib
                 integrity[name] = {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
                 entries.append((name, data, False))
 
             add_json(beat_name, beats_doc)
             for sid, (name, doc) in sync_out.items():
                 add_json(name, doc)
+            tone_name = rec_template[tl].get("tones") or f"tones/{tl}.json"
+            if tones_doc:
+                add_json(tone_name, tones_doc)
+                for name, data in patch_files.items():
+                    entries.append((name, data, False))
 
             recs_out: list[dict] = []
             for rid in rec_order:
@@ -300,6 +367,10 @@ def join(inputs: list[Path], output: Path, title: str | None = None) -> JoinRepo
                 if missing:
                     report.warnings.append(f"track '{rid}' is silent for {len(missing)} part(s) that lack it: {', '.join(missing)}")
                 report.carried.append(f"track '{rid}': {nr['sources'][0]['durationMs'] / 1000:.1f} s")
+                if rid == tl and tones_doc:
+                    nr["tones"] = tone_name
+                elif rid == tl:
+                    nr.pop("tones", None)
                 recs_out.append(nr)
 
             song = dict(song0)

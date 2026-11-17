@@ -25,12 +25,13 @@ Needs Python 3.10+, Pillow, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio i
 | `beats.plist` | the recording's beat file (`beats/<recording>.json`), with downbeats |
 | `sections.plist` | `sections` in the beat file, named from the section codes |
 | `<id>_jcfx` (audio) | FLAC or M4A (see [Audio format](#audio-format---format)); see [Two modes](#two-modes-default-and---stem) for which tracks the pack gets |
+| `patches.plist` and the `.L6T` files | the recording's tone file (`tones/<recording>.json`): which Line 6 patch each guitar track uses where, with the `.L6T` files stored as they are (see [Tone changes](#tone-changes)) |
 | `info.plist` | `song`: title, artist, album, genre, publisher (`publishedBy`), composer (`writtenBy`), year (`copyright`) |
 | `tuning.plist` | `instruments` (tuning) on the score |
 
 In the default mode, "Band" is the first recording, so it is the one a reader plays first. The stems and the sync use its timeline (`syncFrom`).
 
-The run prints what it carried, what it left out (cover art, amp settings, `skillLevel`, `sku`, and so on, none of
+The run prints what it carried, what it left out (cover art, `skillLevel`, `sku`, and so on, none of
 which has a place in the specification), and any warnings.
 
 ## Audio format (`--format`)
@@ -74,6 +75,31 @@ stems leave out part of the first zip's full mix (its `Band` plus its stems). If
 
 The tool adds `Other` when the leftover is within 20 dB of the mix. Jammit's audio is lossy, so a leftover a few tens of
 dB below the mix is only the codec's noise, and the tool ignores it.
+
+## Tone changes
+
+Jammit's guitar folders say which Line 6 amp and effects patch (`.L6T` file) the guitar uses and where it changes. The tool
+turns that into a Music Pack tone file ([SPEC section 7, "Tone file"](https://github.com/cgarst/MusicPackSpec)), so a player
+can set up the right tone at the right place.
+
+- **One part for each guitar track.** `Track_1` and `Track_2` of `patches.plist` are the first and second audio track of the folder
+  that is not "Band". Each part names its track (`trackName`) and links to the stem made from it (`stem`), so a reader
+  that is told which stem the player replaces can pick the right part. Only the guitar folders have any: bass, drums,
+  keys and vocal folders have empty lists.
+- **Where a change falls.** Each change names a section and counts beats from its start (`Chorus 2`, `-4` is the pickup
+  before it). The tool turns that into milliseconds on the beat grid, sorts the changes (the numbering in `patches.plist`
+  is not in time order), and keeps the section name in `section`. A change counted back before the first beat applies from the start.
+- **Patches.** Each `.L6T` file is stored once under `tones/`, with `format: "line6-l6t"`. Its name is the part of the file
+  name that the song's files do not share (`2chorus`, `main`), and `notes` has the preset name that the file holds. The
+  names are the Jammit authors', so the tool does not say whether a tone is clean or distorted.
+- **Pickup.** `pickupType` and `pickupPosition` are kept as they are in an `x-jammit-pickup` field on the change, with the
+  meaning unknown.
+- **Placed by the other recordings.** The tone file is on the recording that holds the beat file; every other recording
+  inherits it (`syncFrom`), so it applies whichever stems are played. `mpak-join` merges the tone files of the parts of a long song.
+
+A change that cannot be placed is left out with a warning, and the rest of the file is kept: a marker that is not a section of
+the song (about 5% of the changes in the folders tried, mostly sections with a name that has a code too rare to learn), a marker
+that names two sections, or a beat outside the song. Where two changes fall at the same time the later one is kept.
 
 ## How the cursor data works
 

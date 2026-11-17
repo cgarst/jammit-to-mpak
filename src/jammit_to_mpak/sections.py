@@ -1,25 +1,36 @@
 """Names for Jammit's section codes (`sections.plist`).
 
-The codes were read off the section titles printed in the notation of real songs. Codes 0 and 9 are not parts of the
+The codes were read off the section titles printed in the notation of real songs, and (5, 6, 10, 12, 14, 15, 16, 42 and 48)
+from the section names that the tone changes of `patches.plist` use: in 436 songs, each of those names finds a section of
+that code and number in every song that uses it, and no other code does. Codes 0 and 9 are not parts of the
 music: they mark the start and the end of the beat grid, so they are left out.
 """
 from __future__ import annotations
 
 # code -> (name, Music Pack section type)
-SECTION_TYPES: dict[int, tuple[str, str]] = {
+SECTION_TYPES: dict[int, tuple[str, str | None]] = {
     1: ("Intro", "intro"),
     2: ("Verse", "verse"),
     3: ("Pre-chorus", "pre-chorus"),
     4: ("Chorus", "chorus"),
+    5: ("Solo", "solo"),
+    6: ("Bridge", "bridge"),
     7: ("Outro", "outro"),
+    10: ("Post-chorus", "post-chorus"),
     11: ("Instrumental", "instrumental"),
+    12: ("Re-intro", "intro"),
     13: ("B-section", "bridge"),
+    14: ("Riff", "riff"),
+    15: ("Breakdown", "breakdown"),
+    16: ("Pre-intro", "intro"),
     17: ("Interlude", "interlude"),
     19: ("Pre-verse", "pre-verse"),
     23: ("C-section", "bridge"),
     25: ("Guitar solo", "solo"),
     26: ("Keyboard solo", "solo"),
     36: ("Transition", "transition"),
+    42: ("Theme", "theme"),
+    48: ("Section", None),
 }
 BOUNDARY_CODES = {0, 9}
 
@@ -59,3 +70,19 @@ def convert_sections(sections: list[dict], beat_times_ms: list[int]) -> tuple[li
             continue
         out.append(entry)
     return out, warnings
+
+
+def section_starts(sections: list[dict]) -> dict[str, list[int]]:
+    """Where each named section starts, as beat indexes, by lower-case name (`"chorus 2"`): how a tone change names the
+    section that it is counted from. Unlike `convert_sections`, this keeps the start of the beat grid (code 0), which a
+    few songs name "Click" for the count-in."""
+    out: dict[str, list[int]] = {}
+    for s in sections:
+        code, beat, number = _int(s.get("type")), _int(s.get("beat")), _int(s.get("number"), 0)
+        if beat is None or code == 9:
+            continue
+        name = "Click" if code == 0 else SECTION_TYPES.get(code, (None,))[0]
+        if name is None:
+            continue
+        out.setdefault(f"{name} {number}".lower() if number else name.lower(), []).append(beat)
+    return out

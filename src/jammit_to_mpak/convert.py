@@ -4,10 +4,13 @@ What it makes
   scores      one PDF for each notation and tab strip set, built from the strips
   recordings  the backing track ("Band") and one stem for each instrument track, as FLAC
   beats       beats/<root>.json from beats.plist and sections.plist
+  tones       tones/<root>.json and the .L6T files, from patches.plist: which Line 6 patch each guitar track uses where
   sync        one pdf sync file for each score, from nowline.nodes: every beat gets a page and a position
 """
 from __future__ import annotations
 
+import json
+import plistlib
 import re
 import tempfile
 from dataclasses import dataclass, field
@@ -20,6 +23,7 @@ from .jcf import Jcf, Track
 from .mpak_writer import MpakWriter, derived_pack_id, sha256_file
 from .notation import DEFAULT_INTERVAL, build_pdf
 from .sections import convert_sections
+from .tones import convert_tones
 
 INSTRUMENTS = {0: "guitar", 1: "bass", 2: "drums", 3: "keys", 4: "vocals"}
 KIND_NAME = {"n": "Score", "t": "Tablature"}
@@ -78,6 +82,15 @@ def _song(jcf: Jcf, length_ms: int | None, report: Report) -> dict:
     return song
 
 
+def _grid(beats: list[dict]) -> list[int]:
+    """The beat positions in milliseconds, made strictly increasing."""
+    times: list[int] = []
+    for b in beats:
+        t = round(float(b["position"]) * 1000)
+        times.append(t if not times or t > times[-1] else times[-1] + 1)
+    return times
+
+
 def instrument_of(jcf: Jcf) -> str | None:
     v = jcf.info.get("instrument")
     return INSTRUMENTS.get(v) if isinstance(v, int) else None
@@ -109,16 +122,14 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
     beats = jcf.beats
     if not beats:
         report.warnings.append("no beats.plist: the file has no beat grid and no sync")
-    times: list[int] = []
-    for b in beats:
-        t = round(float(b["position"]) * 1000)
-        times.append(t if not times or t > times[-1] else times[-1] + 1)
+    times = _grid(beats)
 
     entries: list[tuple[str, Path, bool]] = []  # (archive name, file, store)
     integrity: dict[str, dict] = {}  # sync and beat file -> {size, sha256}, for the manifest's `entries`
     manifest_scores: list[dict] = []
     manifest_recs: list[dict] = []
     sync_files: dict[str, dict] = {}  # score id -> sync doc (recording filled in below)
+    tone_used: dict[Path, set[str]] = {}  # folder -> the patch files that went into the pack
     used_ids: set[str] = set()
 
     # --- scores -------------------------------------------------------------------------------------------------
@@ -267,10 +278,45 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
         if root_sync:
             root["sync"] = root_sync
 
+        # --- tones: the tone file sits on the root recording, like the beat file, and every other recording inherits it
+        # through syncFrom (same timeline, offset 0).
+        role_of = {r["id"]: r["role"] for r in manifest_recs}
+        patch_files: dict[str, Path] = {}
+        parts: list[dict] = []
+        for folder in [jcf, *companions]:
+            if "patches.plist" not in folder.files:
+                continue
+            try:
+                plist = plistlib.loads((folder.root / "patches.plist").read_bytes())
+            except Exception as e:  # plistlib raises several types
+                report.warnings.append(f"patches.plist is not readable, so there are no tone changes: {e}")
+                continue
+            made = convert_tones(
+                folder, {t.identifier: (rec_ids[t.identifier], role_of[rec_ids[t.identifier]])
+                         for t in folder.tracks if t.identifier in rec_ids},
+                times if folder is jcf else _grid(folder.beats), instrument_of(folder), patch_files, plist)
+            parts += made.parts
+            tone_used[folder.root] = made.used
+            report.carried += made.carried
+            report.warnings += made.warnings
+        if parts:
+            tone_path = work / "tones.json"
+            tone_path.write_text(json.dumps({"version": 1, "parts": parts}, separators=(",", ":")), encoding="utf-8")
+            entries.append((f"tones/{root['id']}.json", tone_path, False))
+            integrity[f"tones/{root['id']}.json"] = {"size": tone_path.stat().st_size, "sha256": sha256_file(tone_path)}
+            root["tones"] = f"tones/{root['id']}.json"
+            for arch, src in patch_files.items():
+                entries.append((arch, src, False))
+    elif "patches.plist" in jcf.files:
+        report.warnings.append("patches.plist has tone changes, but with no recording there is nothing to place them on")
+
     # --- what is not carried ----------------------------------------------------------------------------------
     notes = {"cover.jpg": "cover art", "patches.plist": "amp and effects settings", "user.plist": "player settings",
              "music.waveform": "waveform cache", "ghost.plist": "ghost beats"}
+    carried_patches = any("tones" in r for r in manifest_recs)
     for name in sorted(jcf.files):
+        if name == "patches.plist" and carried_patches:
+            continue
         if name in notes:
             if name == "ghost.plist" and _same_ghost(jcf):
                 report.dropped.append("ghost.plist (the same positions as beats.plist)")
@@ -278,8 +324,8 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
                 report.dropped.append(f"{name} ({notes[name]})")
         elif name.endswith("_anlx"):
             report.dropped.append(f"{name} (audio analysis)")
-        elif name.lower().endswith(".l6t"):
-            report.dropped.append(f"{name} (Line 6 tone settings)")
+        elif name.lower().endswith(".l6t") and name not in tone_used.get(jcf.root, set()):
+            report.dropped.append(f"{name} (Line 6 tone settings that no tone change uses)")
 
     # --- write ------------------------------------------------------------------------------------------------
     song = _song(jcf, manifest_recs[0]["sources"][0]["durationMs"] if manifest_recs else None, report)
