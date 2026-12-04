@@ -14,7 +14,7 @@ jcf2mpak song_folder --format m4a                                   # smaller AA
 jcf2mpak ~/Jammit/songs -o ~/mpaks                                  # a folder of songs: converts every .zip and .jcf in it
 ```
 
-Needs Python 3.10+, Pillow, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
+Needs Python 3.10+, Pillow, NumPy, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
 
 ## What comes out
 
@@ -74,6 +74,46 @@ stems leave out part of the first zip's full mix (its `Band` plus its stems). If
 
 The tool adds `Other` when the leftover is within 20 dB of the mix. Jammit's audio is lossy, so a leftover a few tens of
 dB below the mix is only the codec's noise, and the tool ignores it.
+
+## Adding the stems to a Guitar Pro pack (`--align-to`)
+
+```
+jcf2mpak Another_Day_guitar.jcf.zip --align-to "Another Day.mpak"           # a pack with a .gp score and audio
+jcf2mpak Another_Day_*.jcf.zip --align-to "Another Day.gp" -o out.mpak      # a .gp file with embedded audio
+```
+
+Needs the zip of every part of the song, as `--stem` does; the other parts are looked up beside the zips given. The
+default output is `<artist> - <title> (aligned stems).mpak`.
+
+The output holds:
+
+| | Contents |
+|---|---|
+| Scores | the Guitar Pro score first, stored exactly as supplied (but see `--stems-only`), then Jammit's PDF scores for every part |
+| Recordings | the stems (and `Other`, as with `--stem`) first, so they are the default; then the reference's own recordings, unchanged (none with `--stems-only`) |
+| Sync | for the Guitar Pro score, the reference's points moved onto Jammit's timeline; for the PDFs, Jammit's own cursor data |
+| Beats | Jammit's |
+
+Jammit's audio is not trimmed, padded, resampled or changed in level. Only the sync points move. The tool compares
+where the notes start in Jammit's full mix and in the reference audio, and fits a straight line: a start offset and a
+speed difference (two transfers of one recording can differ by a few hundredths of a percent, which is a tenth of a
+second by the end of a song). The reference may be a different mix or master. A different performance or edit is refused.
+The run prints the offset, the speed and how well the line fits.
+
+The stems are therefore on a different timeline from the reference's recordings, and each has its own sync. The
+reference's sync is only as accurate as it was: moving it does not correct bars that were placed early or late.
+
+| Option | Meaning |
+|---|---|
+| `--stems-only` | remove all of the reference's recordings (the full mix, backing tracks and any others) with their audio and sync files, so the stems are the only recordings. The reference is still aligned against first. A `.gp` score that carries audio is rewritten without it and without its own sync points (see below) |
+| `--recording ID` | the full mix recording of an `.mpak` to align to (default: its first original recording) |
+
+With `--stems-only`, a `.gp` score that carries audio is the one file that is not stored as supplied. The tool cuts out
+the backing track, the audio and the sync points, and leaves the rest of the score as it was. The bars do not change,
+so the pack's sync points still apply; the score's `sha256` and `size` are those of the new file.
+
+The reference must hold its audio (a file in the pack, or audio embedded in the `.gp`). A YouTube link alone cannot be
+aligned.
 
 ## How the cursor data works
 

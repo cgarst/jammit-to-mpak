@@ -104,25 +104,24 @@ def convert(jcf: Jcf, out: Path, systems_per_page: int = 7, quality: int = 90, w
             work_ctx.cleanup()
 
 
-def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, report: Report,
-             companions: list[Jcf], audio_format: str) -> Report:
-    instrument = instrument_of(jcf)
-    beats = jcf.beats
-    if not beats:
-        report.warnings.append("no beats.plist: the file has no beat grid and no sync")
+def beat_times_ms(beats: list[dict]) -> list[int]:
+    """The beats' times in milliseconds, strictly increasing."""
     times: list[int] = []
     for b in beats:
         t = round(float(b["position"]) * 1000)
         times.append(t if not times or t > times[-1] else times[-1] + 1)
+    return times
 
-    entries: list[tuple[str, Path, bool]] = []  # (archive name, file, store)
-    integrity: dict[str, dict] = {}  # sync and beat file -> {size, sha256}, for the manifest's `entries`
+
+def build_scores(jcf: Jcf, times: list[int], per_page: int, quality: int, work: Path, report: Report,
+                 used_ids: set[str]) -> tuple[list[dict], list[Path], dict[str, dict]]:
+    """A PDF for each notation and tab strip set of a folder: the manifest entries, the PDF of each, and the sync
+    points (score id -> sync file without its `recording`) on the folder's own timeline `times`."""
+    beats = jcf.beats
+    instrument = instrument_of(jcf)
     manifest_scores: list[dict] = []
-    manifest_recs: list[dict] = []
-    sync_files: dict[str, dict] = {}  # score id -> sync doc (recording filled in below)
-    used_ids: set[str] = set()
-
-    # --- scores -------------------------------------------------------------------------------------------------
+    score_files: list[Path] = []
+    sync_files: dict[str, dict] = {}
     nowline = {(t.name, t.kind): t for t in jcf.nowline}
     notation_tracks = [t for t in jcf.tracks if t.cls == "JMFileTrack" and jcf.strips(t.identifier, "n")]
     for tr in notation_tracks:
@@ -150,7 +149,7 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
             if strings:
                 entry["instruments"] = [{"name": tr.title, "tuning": strings}]
             manifest_scores.append(entry)
-            entries.append((entry["path"], pdf, False))
+            score_files.append(pdf)
             report.carried.append(f"score '{label}': {geo.pages} pages, {geo.systems} systems")
 
             if node_track and beats:
@@ -168,6 +167,25 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
                 report.carried.append(f"sync for '{label}': {len(points)} points")
             elif beats:
                 report.warnings.append(f"{label}: nowline.nodes has no map for it, so it has no sync")
+    return manifest_scores, score_files, sync_files
+
+
+def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, report: Report,
+             companions: list[Jcf], audio_format: str) -> Report:
+    instrument = instrument_of(jcf)
+    beats = jcf.beats
+    if not beats:
+        report.warnings.append("no beats.plist: the file has no beat grid and no sync")
+    times = beat_times_ms(beats)
+
+    entries: list[tuple[str, Path, bool]] = []  # (archive name, file, store)
+    integrity: dict[str, dict] = {}  # sync and beat file -> {size, sha256}, for the manifest's `entries`
+    manifest_recs: list[dict] = []
+    used_ids: set[str] = set()
+
+    # --- scores -------------------------------------------------------------------------------------------------
+    manifest_scores, score_files, sync_files = build_scores(jcf, times, per_page, quality, work, report, used_ids)
+    entries.extend((entry["path"], pdf, False) for entry, pdf in zip(manifest_scores, score_files))
     if not manifest_scores:
         raise ValueError("this song folder has no notation strips, so the pack would have no score")
 
