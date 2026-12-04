@@ -125,10 +125,15 @@ The output holds:
 | Beats | Jammit's |
 
 Jammit's audio is not trimmed, padded, resampled or changed in level. Only the sync points move. The tool compares
-where the notes start in Jammit's full mix and in the reference audio, and fits a straight line: a start offset and a
-speed difference (two transfers of one recording can differ by a few hundredths of a percent, which is a tenth of a
-second by the end of a song). The reference may be a different mix or master. A different performance or edit is refused.
-The run prints the offset, the speed and how well the line fits.
+where the notes start in Jammit's full mix and in the reference audio, and finds a start offset and a speed difference
+(two transfers of one recording often differ by a few tenths of a percent, and by up to a few percent; speeds within 8%
+are searched). Where no single speed fits the whole song, it follows the difference along the song. The reference may be
+a different mix or master. A different performance or edit is refused. The run prints the offset, the speed, how well
+they fit, and any stretch of the song that does not fit.
+
+When the reference has bars from before Jammit's audio starts, the bar times are written as points that name their bar,
+and the early bars are left out. This works only for a `.gp` score without repeats, alternate endings or jumps;
+otherwise such a song is refused. Bars that the reference gives the same time are set 1 ms apart, with a warning.
 
 The stems are therefore on a different timeline from the reference's recordings, and have their own sync. The
 reference's sync is only as accurate as it was: moving it does not correct bars that were placed early or late.

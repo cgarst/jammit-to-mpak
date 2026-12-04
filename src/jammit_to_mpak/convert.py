@@ -374,10 +374,15 @@ def _check_companions(jcf: Jcf, companions: list[Jcf], report: Report) -> tuple[
     for c in companions:
         name = instrument_of(c) or "other"
         report.dropped.append(f"{name} folder: notation, cursor data and Band track (its stems stand in for the Band)")
-        same = len(c.beats) == len(jcf.beats) and all(
-            abs(a["position"] - b["position"]) < 0.002 for a, b in zip(c.beats, jcf.beats))
-        if not same:
-            report.warnings.append(f"the {name} folder's beats differ from the primary folder's: its stems may not line up")
+        first = next((float(a["position"]) for a, b in zip(c.beats, jcf.beats)
+                      if abs(float(a["position"]) - float(b["position"])) >= 0.002), None)
+        if first is None and len(c.beats) != len(jcf.beats):
+            shorter = min(c.beats, jcf.beats, key=len)
+            first = float(shorter[-1]["position"]) if shorter else 0.0
+        if first is not None:
+            report.warnings.append(f"the {name} folder's beats differ from the primary folder's from {first:.1f} s "
+                                   f"({len(c.beats)} beats against {len(jcf.beats)}): the pack's beat grid is the "
+                                   "primary folder's")
     band = next((t for t in jcf.tracks if t.cls == "JMFileTrack" and t.title.strip().lower() == "band"
                  and jcf.audio(t.identifier)), None)
     if not band:

@@ -92,6 +92,19 @@ def read_gp(path: Path) -> GpFile:
     return GpFile(text(score, "Title"), text(score, "Artist"), audio, points)
 
 
+def plays_straight(path: Path) -> bool:
+    """Whether a `.gp` score plays each of its bars once, in order: it has no repeats, alternate endings or jumps.
+    False for a score that cannot be read."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            root = ElementTree.fromstring(zf.read("Content/score.gpif"))
+    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError):
+        return False
+    bars = root.findall("MasterBars/MasterBar")
+    return bool(bars) and not any(bar.find(tag) is not None for bar in bars
+                                  for tag in ("Repeat", "AlternateEndings", "Directions"))
+
+
 @dataclass
 class Stripped:
     audio: str      # the name of the audio file taken out of the .gp zip

@@ -20,7 +20,7 @@ from . import __version__
 from .align import ANALYSIS_RATE, Alignment, decode, find_alignment
 from .audio import AUDIO_FORMATS, convert_audio, duration_ms, render_mix
 from .convert import Report, _check_companions, beat_times_ms, build_scores, instrument_of, slug
-from .gp import MIME, GpError, read_gp, strip_audio
+from .gp import MIME, GpError, plays_straight, read_gp, strip_audio
 from .jcf import Jcf, Track
 from .mpak_writer import MpakWriter, derived_pack_id, sha256_file
 from .sections import convert_sections
@@ -199,8 +199,29 @@ def _resolve_sync(ref: _Reference, score_id: str) -> tuple[dict, int] | None:
     return None
 
 
-def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report) -> list:
-    """The points of a sync file on the stems' timeline, in the form they came in."""
+def _clock(seconds: float) -> str:
+    s = max(round(seconds), 0)
+    return f"{s // 60}:{s % 60:02d}"
+
+
+def _as_bar_points(times: list[int], label: str, report: Report) -> list[dict]:
+    """Bar times that start before the audio, as points that name their bar, so that the early ones can be left out. The
+    bar that is playing when the audio starts keeps a point there, part of the way through it."""
+    first = next((i for i, t in enumerate(times) if t >= 0), len(times))
+    points = [{"timeMs": t, "bar": i} for i, t in enumerate(times) if t >= 0]
+    inside = first < len(times) and times[first] > 0
+    if inside:
+        before, after = times[first - 1], times[first]
+        points.insert(0, {"timeMs": 0, "bar": first - 1, "pos": round(-before / (after - before), 4)})
+    left_out = first - 1 if inside else first
+    report.warnings.append(f"{label}: the song starts {-times[0] / 1000:.2f} s before Jammit's audio does; "
+                           + (f"{left_out} bars before it are left out" if left_out else "its first bar is cut short"))
+    return points
+
+
+def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report, straight: bool = False) -> list:
+    """The points of a sync file on the stems' timeline, in the form they came in. `straight` says that the score plays
+    each bar once, in order, so that bar times can be turned into points that name their bar."""
     def move(ms: float) -> int:
         return round(a.to_source((ms + offset_ms) / 1000) * 1000)
 
@@ -208,13 +229,23 @@ def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Re
     if points and not isinstance(points[0], dict):  # bar times: the n-th number is the n-th played bar
         times = [move(t * 1000) for t in points]
         # A number cannot be left out without moving every later one to the bar before it.
-        if times[0] < -100:
+        early = times[0] < -100
+        if early and not straight:
             raise PackError(f"{label}: the song starts {-times[0] / 1000:.2f} s before Jammit's audio does, so its "
                             "first bar times have no place on the stems")
-        times[0] = max(times[0], 0)
-        if any(later <= earlier for earlier, later in zip(times, times[1:])):
-            raise PackError(f"{label}: the bar times do not stay in order on the stems' timeline")
-        return [t / 1000 for t in times]
+        if not early:
+            times[0] = max(times[0], 0)
+        same = 0
+        for i in range(1, len(times)):
+            if times[i] <= times[i - 1]:
+                if points[i] < points[i - 1]:
+                    raise PackError(f"{label}: the bar times do not stay in order on the stems' timeline")
+                times[i] = times[i - 1] + 1  # the reference gives several bars one time: keep them in order
+                same += 1
+        if same:
+            report.warnings.append(f"{label}: {same} bars have the same time as the bar before in the reference; "
+                                   "they are set 1 ms apart")
+        return _as_bar_points(times, label, report) if early else [t / 1000 for t in times]
     moved = [{**p, "timeMs": move(p["timeMs"])} for p in points]
     kept = [p for p in moved if p["timeMs"] >= 0]
     if len(kept) < len(moved):
@@ -230,7 +261,9 @@ def _stem_sync(ref: _Reference, a: Alignment, root: str, work: Path, report: Rep
         if not found:
             continue
         doc, offset = found
-        points = _move_points(doc, offset, a, f"sync for '{score['id']}'", report)
+        file = next((path for name, path, _ in ref.files if name == score.get("path")), None)
+        points = _move_points(doc, offset, a, f"sync for '{score['id']}'", report,
+                              straight=file is not None and plays_straight(file))
         if not points:
             continue
         # videoId names the video that the times were made against, which is not what they are for now.
@@ -283,10 +316,16 @@ def _align(jcf: Jcf, ref: _Reference, work: Path, report: Report) -> Alignment:
     a = find_alignment(reference, source)
     report.carried.append(f"alignment: the reference is {a.offset:+.3f} s from Jammit's audio at its start and runs "
                           f"{a.drift * 100:+.4f}% longer")
+    if a.knots is not None:
+        report.carried.append(f"alignment: the speed varies, from {a.speeds[0] * 100:+.2f}% to "
+                              f"{a.speeds[1] * 100:+.2f}%, and is followed along the song")
     report.carried.append(f"alignment fit: {a.windows} of {a.total} windows, {a.error_ms:.1f} ms RMS, "
                           f"{a.worst_ms:.1f} ms at worst")
     if a.error_ms > 10:
         report.warnings.append(f"the speed of the two recordings wanders: expect errors of up to {a.worst_ms:.0f} ms")
+    if a.unfit:
+        where = ", ".join(f"{_clock(first)} to {_clock(last)}" for first, last in a.unfit)
+        report.warnings.append(f"the cursor may be off in places: the audio does not fit around {where}")
     return a
 
 

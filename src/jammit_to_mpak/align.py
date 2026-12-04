@@ -1,8 +1,10 @@
 """Finds where one performance sits on another recording's timeline.
 
-The model is a straight line: a moment at `t` seconds in the source is at `offset + t * (1 + drift)` in the reference.
-`offset` is how much later the song starts in the reference. `drift` is a speed difference: two transfers of one tape
-rarely run at exactly the same speed, and a few hundred parts per million is a tenth of a second by the end of a song.
+A moment at `t` seconds in the source is at `offset + t * (1 + drift)` in the reference. `offset` is how much later the
+song starts in the reference. `drift` is a speed difference: two transfers of one tape rarely run at exactly the same
+speed. It is often a few tenths of a percent and can be a few percent, so the search first tries a range of speeds:
+at the wrong one the two do not seem to be the same audio at all. Where no single speed fits the whole song, the delay
+between the two is followed along it instead, and `Alignment.knots` holds that curve.
 
 The two need not be the same mix, so the search compares onsets (where energy rises in each frequency band), which
 survive remixing and mastering, and not the waveforms.
@@ -22,6 +24,22 @@ _HOP = 8             # 1 ms at ANALYSIS_RATE
 _FRAMES_PER_S = ANALYSIS_RATE // _HOP
 _WINDOW_S, _STEP_S, _SEARCH_S = 20, 5, 1.0
 
+_SPEEDS = np.arange(0.92, 1.0801, 0.0002)  # reference seconds per source second that are tried
+_PARTS = 4              # the speeds are also tried on each quarter of the source: a speed that varies blurs the whole
+_STARTS = 4             # the most positions that are looked at closely
+_FIT_S = 0.025          # a window this close to the alignment agrees with it
+_LINE_ENOUGH = 0.95     # of the windows: a straight line that this many agree with needs no curve
+_ENOUGH = 0.85          # of the windows, below which the audio does not match
+_MIN_MATCH = 0.15       # median correlation, likewise
+_COVER = 0.75           # of the windows that the shorter recording holds: a few that agree in a sliver say nothing
+# following a delay that varies
+_TRACK_RATE = 250       # onset frames per second
+_TRACK_WINDOW_S, _TRACK_STEP_S = 15, 5
+_TRACK_SEARCH_S = 6.0   # either side of the straight line that the search starts from
+_TRACK_SPEEDS = np.arange(-0.008, 0.00801, 0.002)  # local speeds around the starting one
+_TRACK_SLOPE = 0.01     # the most the delay changes, per second of the source
+_SMOOTH_S = 20          # half the width of the stretch that each point of the curve is fitted over
+
 
 class AlignError(RuntimeError):
     pass
@@ -36,10 +54,16 @@ class Alignment:
     windows: int           # windows that agree with the line
     total: int             # windows measured
     match: float           # median normalised correlation of the onsets, 0 to 1
+    knots: tuple[np.ndarray, np.ndarray] | None = None  # (source times, reference times) when the speed varies
+    speeds: tuple[float, float] = (0.0, 0.0)            # with knots: the least and the greatest drift along the song
+    unfit: tuple[tuple[float, float], ...] = ()         # stretches of the source that do not fit, in seconds
 
     def to_source(self, t: float) -> float:
         """A time on the reference's timeline, on the source's."""
-        return (t - self.offset) / (1 + self.drift)
+        if self.knots is None:
+            return (t - self.offset) / (1 + self.drift)
+        source, reference = self.knots
+        return float(np.interp(t, reference, source))
 
 
 def decode(path: Path) -> np.ndarray:
@@ -72,14 +96,6 @@ def _correlate(long: np.ndarray, short: np.ndarray) -> np.ndarray:
     n = 1 << int(np.ceil(np.log2(len(long) + len(short))))
     c = np.fft.irfft(np.fft.rfft(long, n) * np.conj(np.fft.rfft(short, n)), n)
     return c[:len(long) - len(short) + 1]
-
-
-def _coarse_lag(ref: np.ndarray, src: np.ndarray) -> int:
-    """The lag (in frames) at which `ref[t + lag]` best matches `src[t]`, over the whole of both."""
-    n = 1 << int(np.ceil(np.log2(len(ref) + len(src))))
-    c = np.fft.irfft(np.fft.rfft(ref, n) * np.conj(np.fft.rfft(src, n)), n)
-    i = int(np.argmax(c))
-    return i if i < len(ref) else i - n
 
 
 def _window_lags(ref: np.ndarray, src: np.ndarray, lag: int) -> np.ndarray:
@@ -128,21 +144,219 @@ def _fit_line(rows: np.ndarray) -> tuple[float, float, np.ndarray]:
     return float(offset), float(drift), inliers
 
 
+def _smoothed(onset: np.ndarray, sigma_ms: float, rate: int) -> np.ndarray:
+    """Onsets blurred by `sigma_ms` and thinned to `rate` frames per second."""
+    reach = int(3 * sigma_ms)
+    kernel = np.exp(-0.5 * (np.arange(-reach, reach + 1) / sigma_ms) ** 2)
+    return np.convolve(onset, kernel / kernel.sum(), "same")[::_FRAMES_PER_S // rate]
+
+
+def _stretch(x: np.ndarray, speed: float) -> np.ndarray:
+    """`x` made `speed` times as long."""
+    return np.interp(np.arange(int(len(x) * speed)) / speed, np.arange(len(x)), x).astype(x.dtype)
+
+
+def _starts(ref: np.ndarray, src: np.ndarray) -> list[tuple[float, float]]:
+    """Likely (speed, lag in seconds): `ref[lag + t * speed]` is `src[t]`. Takes onsets. Best first."""
+    rate = 100
+    long, short = _smoothed(ref, 12, rate), _smoothed(src, 12, rate)
+    long = long - long.mean()
+    n = 1 << int(np.ceil(np.log2(len(long) + len(short) * _SPEEDS[-1] + 1)))
+    spectrum = np.fft.rfft(long, n)
+    energy = np.concatenate([[0.0], np.cumsum(long ** 2)])
+    size = len(short) // _PARTS
+    pieces = [(0, short)] + [(i * size, short[i * size:(i + 1) * size]) for i in range(_PARTS)]
+    found = []  # (score, speed, lag)
+    for first, piece in pieces:
+        best = (0.0, 1.0, 0.0)
+        for speed in _SPEEDS:
+            s = _stretch(piece, speed)
+            s = s - s.mean()
+            c = np.fft.irfft(spectrum * np.conj(np.fft.rfft(s, n)), n)
+            i = int(np.argmax(c))
+            at = i if i < len(long) else i - n  # where the piece starts in the reference, in frames
+            low, high = max(at, 0), min(len(long), at + len(s))
+            overlap = s[low - at:high - at]
+            norm = np.sqrt((overlap @ overlap) * (energy[high] - energy[low])) if high > low else 0.0
+            # a sliver of overlap can correlate well by chance
+            if norm > 0 and high - low >= 0.5 * len(s) and c[i] / norm > best[0]:
+                best = (float(c[i] / norm), float(speed), (at - first * speed) / rate)
+        found.append(best)
+    out: list[tuple[float, float]] = []
+    for score, speed, lag in sorted(found, reverse=True):
+        if score > 0 and not any(abs(speed - a) < 0.001 and abs(lag - b) < 0.5 for a, b in out):
+            out.append((speed, lag))
+    return out[:_STARTS]
+
+
+def _result(rows: np.ndarray, residual: np.ndarray, **line) -> Alignment:
+    """An alignment from windows and how far each is from it, in seconds."""
+    fits = np.abs(residual) <= _FIT_S
+    error = residual[fits] * 1000
+    return Alignment(error_ms=float(np.sqrt(np.mean(error ** 2))) if fits.any() else 0.0,
+                     worst_ms=float(np.abs(error).max()) if fits.any() else 0.0,
+                     windows=int(fits.sum()), total=len(rows),
+                     match=float(np.median(rows[fits, 2])) if fits.any() else 0.0, **line)
+
+
+def _straight(ref: np.ndarray, source: np.ndarray, speed: float, lag: float) -> Alignment | None:
+    """The best straight line near a start. `ref` is onsets, `source` audio."""
+    rows = _window_lags(ref, onsets(_stretch(source, speed)), round(lag * _FRAMES_PER_S))
+    if len(rows) < 4:
+        return None
+    try:
+        offset, drift, _ = _fit_line(rows)
+    except AlignError:
+        return None
+    return _result(rows, rows[:, 1] - offset - drift * rows[:, 0], offset=offset, drift=speed * (1 + drift) - 1)
+
+
+def _smooth_curve(at: np.ndarray, t: np.ndarray, value: np.ndarray, weight: np.ndarray) -> np.ndarray:
+    """`value` over `t`, read at `at`, each point from a straight line fitted to the stretch around it."""
+    out = np.zeros(len(at))
+    for i, x in enumerate(at):
+        near = np.abs(t - x) <= _SMOOTH_S
+        if near.sum() < 3:
+            near = np.argsort(np.abs(t - x))[:3]
+        out[i] = np.polyval(np.polyfit(t[near], value[near], 1, w=weight[near]), x)
+    return out
+
+
+def _delay_path(ref: np.ndarray, source: np.ndarray, speed: float, lag: float) -> tuple[np.ndarray, ...] | None:
+    """(source times, delay there, correlation): the likeliest delay `reference time - source time` along the song, near
+    a start and changing slowly. `ref` and `source` are audio."""
+    rate = _TRACK_RATE
+    long = _smoothed(onsets(ref), 5, rate)
+    energy = np.concatenate([[0.0], np.cumsum(long ** 2)])
+    speeds = speed + _TRACK_SPEEDS
+    stretched = [_smoothed(onsets(_stretch(source, v)), 5, rate) for v in speeds]
+    size = _TRACK_WINDOW_S * rate
+    times = np.arange(_TRACK_WINDOW_S / 2, len(source) / ANALYSIS_RATE - _TRACK_WINDOW_S / 2, _TRACK_STEP_S)
+    if len(times) < 4:
+        return None
+    reach = int(_TRACK_SEARCH_S * rate)
+    grid = np.arange(-reach, reach + 1)  # delay from the straight line, in frames
+    score = np.zeros((len(times), len(grid)))
+    for k, t in enumerate(times):
+        for v, env in zip(speeds, stretched):
+            first = max(round(t * v * rate - size / 2), 0)
+            piece = env[first:first + size]
+            if len(piece) < size or not piece.any():
+                continue
+            at = round((lag + t * speed) * rate - size / 2) + grid  # where the window would start in the reference
+            inside = (at >= 0) & (at + size <= len(long))
+            if not inside.any():
+                continue
+            low, high = at[inside][0], at[inside][-1]
+            norm = np.sqrt(np.maximum(energy[low + size:high + size + 1] - energy[low:high + 1], 0) * (piece @ piece))
+            r = _correlate(long[low:high + size], piece) / np.maximum(norm, 1e-12)
+            score[k, inside] = np.maximum(score[k, inside], r)
+    # the path with the greatest total correlation whose delay moves little from one window to the next
+    jump = int(_TRACK_SLOPE * _TRACK_STEP_S * rate)
+    moves = np.arange(-jump, jump + 1)
+    total, back = score[0].copy(), np.zeros(score.shape, int)
+    for k in range(1, len(times)):
+        options = np.full((len(moves), len(grid)), -np.inf)
+        for i, m in enumerate(moves):
+            options[i, max(m, 0):len(grid) + min(m, 0)] = total[max(-m, 0):len(grid) - max(m, 0)] - 0.002 * abs(m)
+        pick = options.argmax(0)
+        total, back[k] = options[pick, np.arange(len(grid))] + score[k], moves[pick]
+    path = np.zeros(len(times), int)
+    j = int(total.argmax())
+    for k in range(len(times) - 1, -1, -1):
+        path[k] = j
+        j -= back[k, j]
+    return times, lag + times * (speed - 1) + grid[path] / rate, score[np.arange(len(times)), path]
+
+
+def _extended(times: np.ndarray, reference: np.ndarray, length: float) -> tuple[np.ndarray, np.ndarray]:
+    """The knots with a point well before the source and well after it, at the speed that each end runs at."""
+    ends = []
+    for edge, beyond in ((times[0], -600.0), (times[-1], length + 600.0)):
+        near = np.abs(times - edge) <= 30
+        slope = np.polyfit(times[near], reference[near], 1)[0]
+        ends.append((beyond, reference[times == edge][0] + slope * (beyond - edge)))
+    return (np.concatenate([[ends[0][0]], times, [ends[1][0]]]),
+            np.concatenate([[ends[0][1]], reference, [ends[1][1]]]))
+
+
+def _stretches(times: np.ndarray, bad: np.ndarray) -> tuple[tuple[float, float], ...]:
+    """The runs of two or more bad windows, as (first, last) window centre."""
+    out, first = [], None
+    for i, b in enumerate([*bad, False]):
+        if b and first is None:
+            first = i
+        elif not b and first is not None:
+            if i - first > 1:
+                out.append((float(times[first]), float(times[i - 1])))
+            first = None
+    return tuple(out)
+
+
+def _curve(reference: np.ndarray, source: np.ndarray, ref: np.ndarray, speed: float, lag: float) -> Alignment | None:
+    """The alignment with a delay that varies, near a start. `ref` is the onsets of `reference`."""
+    found = _delay_path(reference, source, speed, lag)
+    if not found:
+        return None
+    times, delay, weight = found
+    length = len(source) / ANALYSIS_RATE
+    mapped = times + _smooth_curve(times, times, delay, weight + 1e-3)
+    for refine in (True, False):  # measure what is left over, correct the curve by it once, and measure again
+        if np.any(np.diff(mapped) <= 0):
+            return None
+        knots = _extended(times, mapped, length)
+        n = int(np.interp(length, *knots) * ANALYSIS_RATE)
+        warped = np.interp(np.interp(np.arange(n) / ANALYSIS_RATE, knots[1], knots[0]),
+                           np.arange(len(source)) / ANALYSIS_RATE, source, left=0, right=0).astype(np.float32)
+        rows = _window_lags(ref, onsets(warped), 0)
+        if len(rows) < 4:
+            return None
+        good = (np.abs(rows[:, 1]) <= 2 * _FIT_S) & (rows[:, 2] > 0)
+        if not refine or good.sum() < 4:
+            break
+        mapped = mapped + _smooth_curve(mapped, rows[good, 0], rows[good, 1], rows[good, 2])
+    slopes = np.gradient(mapped, times) - 1
+    at = np.interp(rows[:, 0], knots[1], knots[0])  # the windows, on the source's timeline
+    zero = float(np.interp(0.0, *knots))
+    return _result(rows, rows[:, 1], offset=zero, drift=float((mapped[-1] - mapped[0]) / (times[-1] - times[0]) - 1),
+                   knots=knots, speeds=(float(np.percentile(slopes, 3)), float(np.percentile(slopes, 97))),
+                   unfit=_stretches(at, np.abs(rows[:, 1]) > _FIT_S))
+
+
 def find_alignment(reference: np.ndarray, source: np.ndarray) -> Alignment:
     """Where `source` sits on the timeline of `reference`. Both are as `decode` returns them."""
     if min(len(reference), len(source)) < 45 * ANALYSIS_RATE:
         raise AlignError("both recordings must be at least 45 seconds long to be aligned")
-    ref, src = onsets(reference), onsets(source)
-    rows = _window_lags(ref, src, _coarse_lag(ref, src))
-    if len(rows) < 4:
-        raise AlignError("the recordings overlap too little to be aligned")
-    offset, drift, inliers = _fit_line(rows)
-    error = (rows[:, 1] - offset - drift * rows[:, 0])[inliers] * 1000
-    match = float(np.median(rows[inliers, 2]))
-    # Unrelated audio still has a best position in each window; it is weak, and the windows disagree.
-    if inliers.sum() < 0.5 * len(rows) or match < 0.15:
-        raise AlignError(f"the audio does not match: only {inliers.sum()} of {len(rows)} windows agree "
-                         f"(correlation {match:.2f}). Is it the same performance? A different edit or a live "
+    ref = onsets(reference)
+    starts = _starts(ref, onsets(source))
+    shorter = min(len(reference), len(source)) / ANALYSIS_RATE
+    needed = _COVER * ((shorter - _WINDOW_S) // _STEP_S + 1)  # windows that a real overlap gives at least
+
+    def counted(a: Alignment) -> float:
+        return max(a.total, needed)
+
+    def good(a: Alignment, share: float) -> bool:
+        # Unrelated audio still has a best position in each window; it is weak, and the windows disagree.
+        return a.windows >= share * counted(a) and a.match >= _MIN_MATCH
+
+    found: list[Alignment] = []
+    for start in starts:
+        line = _straight(ref, source, *start)
+        if line:
+            found.append(line)
+            if good(line, _LINE_ENOUGH):
+                return line
+    for start in starts:
+        curve = _curve(reference, source, ref, *start)
+        if curve:
+            found.append(curve)
+            if good(curve, _LINE_ENOUGH):
+                break
+    if not found:
+        raise AlignError("the audio could not be matched: no consistent position along the song")
+    best = max(found, key=lambda a: (good(a, _ENOUGH), a.match >= _MIN_MATCH, a.windows / counted(a)))
+    if not good(best, _ENOUGH):
+        raise AlignError(f"the audio does not match: only {best.windows} of {round(counted(best))} windows agree "
+                         f"(correlation {best.match:.2f}). Is it the same performance? A different edit or a live "
                          "version cannot be aligned")
-    return Alignment(offset, drift, float(np.sqrt(np.mean(error ** 2))), float(np.abs(error).max()),
-                     int(inliers.sum()), len(rows), match)
+    return best

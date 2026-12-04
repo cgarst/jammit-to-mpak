@@ -9,7 +9,10 @@ import zipfile
 import numpy as np
 import pytest
 
-from jammit_to_mpak.align import ANALYSIS_RATE, AlignError, find_alignment
+from jammit_to_mpak.align import ANALYSIS_RATE, AlignError, Alignment, find_alignment
+from jammit_to_mpak.convert import Report
+from jammit_to_mpak.gp import plays_straight
+from jammit_to_mpak.gpmpak import PackError, _move_points
 from jammit_to_mpak import cli
 from jammit_to_mpak.cli import main
 from jammit_to_mpak.fetch import FetchError
@@ -53,6 +56,66 @@ def test_find_alignment_recovers_offset_and_speed():
 def test_unrelated_audio_is_refused():
     with pytest.raises(AlignError):
         find_alignment(bursts(2, rate=ANALYSIS_RATE), bursts(3, rate=ANALYSIS_RATE))
+
+
+@pytest.mark.parametrize("speed", [0.028, -0.004])
+def test_find_alignment_finds_a_large_speed_difference(speed):
+    a = find_alignment(bursts(1, OFFSET, speed, ANALYSIS_RATE), bursts(1, rate=ANALYSIS_RATE))
+    assert a.knots is None
+    assert a.offset == pytest.approx(OFFSET, abs=0.01)
+    assert a.drift == pytest.approx(speed, abs=1e-4)
+
+
+def test_find_alignment_follows_a_speed_that_varies():
+    source = bursts(1, rate=ANALYSIS_RATE)
+
+    def when(t):  # the speed goes from 1.2% off to even over the song
+        return OFFSET + t - 0.012 * (t - t ** 2 / (2 * SECONDS))
+
+    times = np.arange(int(when(SECONDS) * ANALYSIS_RATE)) / ANALYSIS_RATE
+    played = np.linspace(-5, SECONDS + 5, 10000)
+    reference = np.interp(np.interp(times, when(played), played), np.arange(len(source)) / ANALYSIS_RATE, source,
+                          left=0, right=0).astype(np.float32)
+    a = find_alignment(reference, source)
+    assert a.knots is not None and a.speeds[0] < -0.008 and a.speeds[1] > -0.004
+    for t in (2, 20, 40, 60, 68):
+        assert a.to_source(when(t)) == pytest.approx(t, abs=0.03)
+
+
+def test_a_score_plays_straight_only_without_repeats(tmp_path):
+    for inside, expected in (("", True), ('<Repeat start="true" end="false" count="0"/>', False),
+                             ("<AlternateEndings>1</AlternateEndings>", False), ("<Directions/>", False)):
+        path = tmp_path / "s.gp"
+        with zipfile.ZipFile(path, "w") as z:
+            z.writestr("Content/score.gpif", f"<GPIF><MasterBars><MasterBar>{inside}</MasterBar></MasterBars></GPIF>")
+        assert plays_straight(path) is expected
+
+
+def moved(points, offset, straight=True):
+    """`_move_points` for a reference that starts `offset` seconds before the stems."""
+    report = Report()
+    out = _move_points({"points": points}, 0, Alignment(offset, 0.0, 0, 0, 1, 1, 1), "sync", report, straight)
+    return out, report.warnings
+
+
+def test_bars_before_the_audio_become_points_that_name_their_bar():
+    points, warnings = moved([0.5, 2.5, 4.5, 6.5, 8.5], 5.0)
+    assert points == [{"timeMs": 0, "bar": 2, "pos": 0.25}, {"timeMs": 1500, "bar": 3}, {"timeMs": 3500, "bar": 4}]
+    assert "2 bars before it are left out" in warnings[0]
+    points, warnings = moved([0.5, 2.5, 4.5], 1.0)  # only the start of the first bar is missing
+    assert points[0] == {"timeMs": 0, "bar": 0, "pos": 0.25} and points[1] == {"timeMs": 1500, "bar": 1}
+    assert "its first bar is cut short" in warnings[0]
+    points, _ = moved([0.5, 5.0, 7.0], 5.0)  # a bar that starts with the audio needs no point part of the way through
+    assert points == [{"timeMs": 0, "bar": 1}, {"timeMs": 2000, "bar": 2}]
+    with pytest.raises(PackError, match="no place on the stems"):  # a bar's number is not its place in playback order
+        moved([0.5, 2.5, 4.5], 5.0, straight=False)
+
+
+def test_bars_with_the_same_time_are_kept_in_order():
+    points, warnings = moved([1.0, 3.0, 3.0, 3.0, 5.0], 0.0)
+    assert points == [1.0, 3.0, 3.001, 3.002, 5.0] and "2 bars have the same time" in warnings[0]
+    with pytest.raises(PackError, match="do not stay in order"):
+        moved([1.0, 3.0, 2.0], 0.0)
 
 
 @pytest.fixture(scope="module")
