@@ -81,25 +81,10 @@ def _print_report(report: Report) -> None:
                 print(f"  {line}")
 
 
-def _main_align(args, sources: list[Path]) -> int:
-    """The stems of one song, aligned to the audio of a .gp or .mpak file, which is given or made by guitar-tab-sync-service. `sources`
-    are zips or folders of the song; its other parts are looked up beside them."""
+def _align_song(parts: dict[str, Path], output: Path | None, outdir: Path, args, skip_existing: bool = False) -> int:
+    """One song from the zips of all its parts, aligned. Same return codes as `_convert_one`."""
     flag = "--align-to-gtss" if args.align_to_gtss else "--align-to"
     try:
-        if args.align_to_gtss:
-            server_url(args.align_to_gtss)
-        given: list[Path] = []
-        for src in sources:
-            if src.is_dir() and not (src / "info.plist").is_file():
-                given += _find_inputs(src)
-            else:
-                given.append(src.resolve())
-        songs = _song_groups(given)
-        if len(songs) != 1 or any(not peek_info(p) for p in given):
-            raise PackError(f"{flag} needs the zips or folders of exactly one Jammit song")
-        key = next(iter(songs))
-        siblings = [p for g in {p.parent for p in given} for p in _find_inputs(g)]
-        parts = _song_groups(given + [p for p in siblings if p not in given])[key]
         primary_part = next(p for p in ALL_PARTS if p in parts)
         primary = load(parts[primary_part])
         artist, title = str(primary.info.get("artist", "")), str(primary.info.get("title", ""))
@@ -108,7 +93,10 @@ def _main_align(args, sources: list[Path]) -> int:
         if missing:
             raise PackError(f"{flag} needs the zip of every part; missing {', '.join(missing)}")
         name = f"{artist or 'Unknown'} - {title or 'Untitled'} (aligned stems).mpak"
-        out = Path(args.output) if args.output else Path(re.sub(r'[\\/:*?"<>|]+', "_", name))
+        out = output or outdir / re.sub(r'[\\/:*?"<>|]+', "_", name)
+        if skip_existing and out.exists():
+            print(f"skipped {out} (already exists)")
+            return SKIPPED
         companions = [load(parts[p]) for p in expected if p != primary_part]
         with tempfile.TemporaryDirectory(prefix="jcf2mpak-api-") as tmp:
             reference = (fetch(args.align_to_gtss, args.gtss_token, " ".join(f"{artist} {title}".split()), Path(tmp))
@@ -116,7 +104,7 @@ def _main_align(args, sources: list[Path]) -> int:
             report = build(primary, companions, reference, out,
                            audio_format=args.format, recording=args.recording, keep_reference=args.keep_reference,
                            systems_per_page=args.systems_per_page, quality=args.quality)
-    except (JcfError, NowlineError, AudioError, AlignError, PackError, FetchError, ValueError) as e:
+    except (JcfError, NowlineError, AudioError, AlignError, PackError, FetchError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"wrote {out}")
@@ -124,35 +112,73 @@ def _main_align(args, sources: list[Path]) -> int:
     return 0
 
 
+def _main_align(args, sources: list[Path]) -> int:
+    """The stems of a song, aligned to the audio of a .gp or .mpak file, which is given or made by guitar-tab-sync-service.
+    `sources` are zips or folders of the song; its other parts are looked up beside them. With --align-to-gtss, one folder
+    of songs does every song in it."""
+    flag = "--align-to-gtss" if args.align_to_gtss else "--align-to"
+    try:
+        if args.align_to_gtss:
+            server_url(args.align_to_gtss)
+        given: list[Path] = []
+        folder = None  # the one input, when it is a folder of songs
+        for src in sources:
+            if src.is_dir() and not (src / "info.plist").is_file():
+                given += _find_inputs(src)
+                folder = src if len(sources) == 1 else None
+            else:
+                given.append(src.resolve())
+        songs = _song_groups(given)
+        # a folder of one song with -o naming a .mpak is that song, written to that file
+        one_file = len(songs) == 1 and str(args.output or "").lower().endswith(".mpak")
+        if args.align_to_gtss and folder and songs and not one_file:
+            return _each_song(args, songs, _align_song)
+        if len(songs) != 1 or any(not peek_info(p) for p in given):
+            raise PackError(f"{flag} needs the zips or folders of exactly one Jammit song")
+        key = next(iter(songs))
+        siblings = [p for g in {p.parent for p in given} for p in _find_inputs(g)]
+        parts = _song_groups(given + [p for p in siblings if p not in given])[key]
+    except (PackError, FetchError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    return _align_song(parts, Path(args.output) if args.output else None, Path("."), args)
+
+
+def _each_song(args, groups: dict[tuple[str, str], dict[str, Path]], full_song) -> int:
+    """Runs `full_song` on every song that has all its parts. A song that lacks some gets the guitar part's own pack,
+    with its Band track, if it has one."""
+    outdir = Path(args.output) if args.output else Path(".")
+    outdir.mkdir(parents=True, exist_ok=True)
+    done = skipped = 0
+    failed: list[str] = []
+    for i, ((artist, title), parts) in enumerate(groups.items(), 1):
+        expected = expected_parts(artist, title)
+        missing = [p for p in expected if p not in parts]
+        if not missing:
+            item = parts[next(p for p in expected if p in parts)]
+            print(f"[{i}/{len(groups)}] {item}")
+            result = full_song(parts, None, outdir, args, skip_existing=not args.overwrite)
+        elif "guitar" in parts:
+            item = parts["guitar"]
+            print(f"[{i}/{len(groups)}] {item}")
+            print(f"no stems: missing {', '.join(missing)}; converting the guitar part without stems")
+            result = _convert_one(item, None, outdir, set(), args, skip_existing=not args.overwrite)
+        else:
+            print(f"skipped {next(iter(parts.values())).name}: missing {', '.join(missing)}")
+            result = SKIPPED
+        done += result == 0
+        skipped += result == SKIPPED
+        if result == 1:
+            failed.append(item.name)
+    print(f"\n{done} converted, {skipped} skipped, {len(failed)} failed")
+    for name in failed:
+        print(f"  failed: {name}")
+    return 1 if failed else 0
+
+
 def _main_stems(args, src: Path) -> int:
     if src.is_dir() and not (src / "info.plist").is_file():  # a folder of songs: every song that has all its parts
-        groups = _song_groups(_find_inputs(src))
-        outdir = Path(args.output) if args.output else Path(".")
-        outdir.mkdir(parents=True, exist_ok=True)
-        done = skipped = failed = 0
-        for i, ((artist, title), parts) in enumerate(groups.items(), 1):
-            expected = expected_parts(artist, title)
-            missing = [p for p in expected if p not in parts]
-            if missing:
-                if "guitar" in parts:  # can't do stems: fall back to the guitar part's own pack, with its Band track
-                    print(f"[{i}/{len(groups)}] {parts['guitar']}")
-                    print(f"no stems: missing {', '.join(missing)}; converting the guitar part without stems")
-                    result = _convert_one(parts["guitar"], None, outdir, set(), args, skip_existing=not args.overwrite)
-                    done += result == 0
-                    skipped += result == SKIPPED
-                    failed += result == 1
-                else:
-                    skipped += 1
-                    print(f"skipped {next(iter(parts.values())).name}: missing {', '.join(missing)}")
-                continue
-            first_part = next(p for p in expected if p in parts)
-            print(f"[{i}/{len(groups)}] {parts[first_part]}")
-            result = _convert_stems(parts, None, outdir, args, skip_existing=not args.overwrite)
-            done += result == 0
-            skipped += result == SKIPPED
-            failed += result == 1
-        print(f"\n{done} converted, {skipped} skipped, {failed} failed")
-        return 1 if failed else 0
+        return _each_song(args, _song_groups(_find_inputs(src)), _convert_stems)
     # one song: its other parts are the zips beside it
     info = peek_info(src)
     if not info:
@@ -191,7 +217,7 @@ def _convert_one(src: Path, output: Path | None, outdir: Path, used: set[Path], 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="jcf2mpak", description="Convert a Jammit song folder (.jcf, or a zip of one) to a Music Pack (.mpak). Given a folder of songs, converts every .zip and .jcf in it.")
-    ap.add_argument("input", nargs="+", help="a song folder, a .jcf.zip / .zip of one, or a folder holding several of these (with --align-to or --align-to-gtss, any number of one song's zips)")
+    ap.add_argument("input", nargs="+", help="a song folder, a .jcf.zip / .zip of one, or a folder holding several of these (with --align-to or --align-to-gtss, any number of one song's zips; --align-to-gtss also takes a folder of songs)")
     ap.add_argument("-o", "--output", help="output file (default: '<artist> - <title>.mpak' in the current directory); with a folder of songs, the output directory")
     ap.add_argument("--systems-per-page", type=int, default=7, help="systems of music on each PDF page (default 7)")
     ap.add_argument("--quality", type=int, default=90, help="JPEG quality of the PDF pages, 1-95 (default 90)")

@@ -161,6 +161,21 @@ that pack as the reference.
   the service, and the same command picks it up. If the service has deleted a finished job's files, the song is run
   again.
 - The download is deleted after the run.
+
+Given one folder of songs, it does every song in it, one job at a time, and `-o` is the output directory:
+
+```
+jcf2mpak ~/Jammit/songs --align-to-gtss 127.0.0.1:47810 -o ~/mpaks
+```
+
+- A song whose `(aligned stems).mpak` already exists is skipped without asking the service; `--overwrite` does it again.
+- A song that lacks the zip of some part gets the guitar part's own pack, with its Band track and without alignment, as
+  with `--stem`. Without a guitar zip it is skipped.
+- A song that fails (no match, a job that fails, audio that cannot be aligned) is reported and the run goes on. The
+  names of the failed songs are listed at the end. No other pack is written in its place.
+- A folder that holds one song, with `-o` naming a `.mpak`, is written to that file.
+
+`--align-to` takes one song only.
 - The tool prints the artist and song it was matched to (`gtss matched:`) and the song's page at the tab source. Check
   them: a different song or performance is refused at alignment.
 

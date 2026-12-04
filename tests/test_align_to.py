@@ -10,9 +10,11 @@ import numpy as np
 import pytest
 
 from jammit_to_mpak.align import ANALYSIS_RATE, AlignError, find_alignment
+from jammit_to_mpak import cli
 from jammit_to_mpak.cli import main
+from jammit_to_mpak.fetch import FetchError
 from jammit_to_mpak.mpak_writer import sha256_file
-from test_stems import PARTS, make_part
+from test_stems import PARTS, _set_artist_title, make_part, zip_dir
 
 pytestmark = pytest.mark.skipif(not shutil.which("ffmpeg"), reason="ffmpeg not installed")
 
@@ -171,3 +173,35 @@ def test_align_to_gp_file(song, tmp_path, keep):
     text = inner.read("Content/score.gpif").decode()
     assert "SyncPoint" not in text and "BackingTrack" not in text and "Asset" not in text
     assert "<![CDATA[T]]>" in text and "<Type>Tempo</Type>" in text  # everything else is as it was
+
+
+def test_gtss_does_every_song_of_a_folder(song, tmp_path, monkeypatch, capsys):
+    songs, out = tmp_path / "songs", tmp_path / "out"
+    songs.mkdir()
+    for part in PARTS:
+        zip_dir(song / part, songs / f"a_{part}.jcf.zip")
+        other = tmp_path / f"b_{part}"
+        shutil.copytree(song / part, other)
+        zip_dir(_set_artist_title(other, "Unknown Band", "No Match"), songs / f"b_{part}.jcf.zip")
+    partial = tmp_path / "c"
+    shutil.copytree(song / "guitar", partial)
+    zip_dir(_set_artist_title(partial, "Lone Band", "Guitar Only"), songs / "c_guitar.jcf.zip")
+    asked = []
+
+    def fake_fetch(address, token, search, folder):
+        asked.append(search)
+        if "No Match" in search:
+            raise FetchError("nothing matched")
+        make_pack(folder / "ref.mpak", song / "mix.wav", [round(on_reference(t), 3) for t in (2, 20, 40, 60)])
+        return folder / "ref.mpak"
+
+    monkeypatch.setattr(cli, "fetch", fake_fetch)
+    args = [str(songs), "--align-to-gtss", "127.0.0.1:1", "-o", str(out)]
+    assert main(args) == 1  # one song fails, and the others are still done
+    written = sorted(f.name for f in out.iterdir())
+    assert written == ["Lone Band - Guitar Only.mpak", "Test Artist - Test Song (aligned stems).mpak"]
+    assert "2 converted, 0 skipped, 1 failed\n  failed: b_guitar.jcf.zip" in capsys.readouterr().out
+    asked.clear()
+    assert main(args) == 1
+    assert asked == ["Unknown Band No Match"]  # what exists is not asked for again
+    assert "0 converted, 2 skipped, 1 failed" in capsys.readouterr().out
