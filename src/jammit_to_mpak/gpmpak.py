@@ -20,7 +20,7 @@ from . import __version__
 from .align import ANALYSIS_RATE, Alignment, decode, find_alignment
 from .audio import AUDIO_FORMATS, convert_audio, duration_ms, render_mix
 from .convert import Report, _check_companions, beat_times_ms, build_scores, instrument_of, slug
-from .gp import MIME, GpError, plays_straight, read_gp, strip_audio
+from .gp import MIME, GpError, read_gp, straight_bars, strip_audio
 from .jcf import Jcf, Track
 from .mpak_writer import MpakWriter, derived_pack_id, sha256_file
 from .sections import convert_sections
@@ -219,9 +219,9 @@ def _as_bar_points(times: list[int], label: str, report: Report) -> list[dict]:
     return points
 
 
-def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report, straight: bool = False) -> list:
-    """The points of a sync file on the stems' timeline, in the form they came in. `straight` says that the score plays
-    each bar once, in order, so that bar times can be turned into points that name their bar."""
+def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report, bars: int = 0) -> list:
+    """The points of a sync file on the stems' timeline, in the form they came in. `bars` is the number of bars of a score
+    that plays each once, in order (`straight_bars`), so that bar times can be turned into points that name their bar."""
     def move(ms: float) -> int:
         return round(a.to_source((ms + offset_ms) / 1000) * 1000)
 
@@ -230,7 +230,9 @@ def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Re
         times = [move(t * 1000) for t in points]
         # A number cannot be left out without moving every later one to the bar before it.
         early = times[0] < -100
-        if early and not straight:
+        # A list with more times than the score has bars is for another layout, and a reader ignores the whole of it
+        # (SPEC section 9.1): its times must not be given bar numbers.
+        if early and not len(times) <= bars:
             raise PackError(f"{label}: the song starts {-times[0] / 1000:.2f} s before Jammit's audio does, so its "
                             "first bar times have no place on the stems")
         if not early:
@@ -263,7 +265,7 @@ def _stem_sync(ref: _Reference, a: Alignment, root: str, work: Path, report: Rep
         doc, offset = found
         file = next((path for name, path, _ in ref.files if name == score.get("path")), None)
         points = _move_points(doc, offset, a, f"sync for '{score['id']}'", report,
-                              straight=file is not None and plays_straight(file))
+                              bars=straight_bars(file) if file is not None else 0)
         if not points:
             continue
         # videoId names the video that the times were made against, which is not what they are for now.

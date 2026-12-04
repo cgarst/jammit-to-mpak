@@ -11,7 +11,7 @@ import pytest
 
 from jammit_to_mpak.align import ANALYSIS_RATE, AlignError, Alignment, find_alignment
 from jammit_to_mpak.convert import Report
-from jammit_to_mpak.gp import plays_straight
+from jammit_to_mpak.gp import straight_bars
 from jammit_to_mpak.gpmpak import PackError, _move_points
 from jammit_to_mpak import cli
 from jammit_to_mpak.cli import main
@@ -82,19 +82,19 @@ def test_find_alignment_follows_a_speed_that_varies():
         assert a.to_source(when(t)) == pytest.approx(t, abs=0.03)
 
 
-def test_a_score_plays_straight_only_without_repeats(tmp_path):
-    for inside, expected in (("", True), ('<Repeat start="true" end="false" count="0"/>', False),
-                             ("<AlternateEndings>1</AlternateEndings>", False), ("<Directions/>", False)):
+def test_bars_are_counted_only_for_a_score_without_repeats(tmp_path):
+    for inside, expected in (("", 1), ('<Repeat start="true" end="false" count="0"/>', 0),
+                             ("<AlternateEndings>1</AlternateEndings>", 0), ("<Directions/>", 0)):
         path = tmp_path / "s.gp"
         with zipfile.ZipFile(path, "w") as z:
             z.writestr("Content/score.gpif", f"<GPIF><MasterBars><MasterBar>{inside}</MasterBar></MasterBars></GPIF>")
-        assert plays_straight(path) is expected
+        assert straight_bars(path) == expected
 
 
-def moved(points, offset, straight=True):
+def moved(points, offset, bars=5):
     """`_move_points` for a reference that starts `offset` seconds before the stems."""
     report = Report()
-    out = _move_points({"points": points}, 0, Alignment(offset, 0.0, 0, 0, 1, 1, 1), "sync", report, straight)
+    out = _move_points({"points": points}, 0, Alignment(offset, 0.0, 0, 0, 1, 1, 1), "sync", report, bars)
     return out, report.warnings
 
 
@@ -108,7 +108,9 @@ def test_bars_before_the_audio_become_points_that_name_their_bar():
     points, _ = moved([0.5, 5.0, 7.0], 5.0)  # a bar that starts with the audio needs no point part of the way through
     assert points == [{"timeMs": 0, "bar": 1}, {"timeMs": 2000, "bar": 2}]
     with pytest.raises(PackError, match="no place on the stems"):  # a bar's number is not its place in playback order
-        moved([0.5, 2.5, 4.5], 5.0, straight=False)
+        moved([0.5, 2.5, 4.5], 5.0, bars=0)
+    with pytest.raises(PackError, match="no place on the stems"):  # more times than bars: made for another layout
+        moved([0.5, 2.5, 4.5], 5.0, bars=2)
 
 
 def test_bars_with_the_same_time_are_kept_in_order():
