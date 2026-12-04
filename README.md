@@ -1,7 +1,7 @@
 # jammit-to-mpak
 
 Converts a Jammit song folder (`.jcf`, or a zip of one) into a [Music Pack](https://github.com/cgarst/MusicPackSpec)
-(`.mpak`) file: the notation as PDF, the audio as FLAC (or AAC in an `.m4a`, with `--format m4a`), and the cursor data as sync
+(`.mpak`) file: the notation as PDF, the audio as AAC in an `.m4a` (or FLAC, with `--format flac`), and the cursor data as sync
 points, so a reader can follow the score along with the recording.
 
 [MajesticTab](https://github.com/cgarst/majestictab) is a compatible Music Pack reader.
@@ -10,21 +10,21 @@ points, so a reader can follow the score along with the recording.
 pip install -e .
 jcf2mpak "Dream_Theater_Under_a_Glass_Moon_guitar.jcf.zip"          # writes "Dream Theater - Under a Glass Moon.mpak"
 jcf2mpak song_folder -o out.mpak --systems-per-page 7
-jcf2mpak song_folder --format m4a                                   # smaller AAC audio instead of FLAC
+jcf2mpak song_folder --format flac                                  # lossless FLAC audio instead of AAC
 jcf2mpak ~/Jammit/songs -o ~/mpaks                                  # a folder of songs: converts every .zip and .jcf in it
 ```
 
-Needs Python 3.10+, Pillow, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
+Needs Python 3.10+, Pillow, NumPy, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
 
 ## What comes out
 
 | Jammit | Music Pack |
 |---|---|
-| `<id>_jcfn_NN`, `<id>_jcft_NN` (PNG strips) | one PDF score for each notation and tab set, built from the strips |
+| `<id>_jcfn_NN`, `<id>_jcft_NN` (PNG strips) | one PDF score for each notation and tab set, built from the strips, each with `origin` set to `Jammit`, so a reader can show the notation and tab sets of a song as one entry |
 | `nowline.nodes` | a `pdf` sync file for each score: every beat gets a page and an `x`, `y` position |
 | `beats.plist` | the recording's beat file (`beats/<recording>.json`), with downbeats |
 | `sections.plist` | `sections` in the beat file, named from the section codes |
-| `<id>_jcfx` (audio) | FLAC or M4A (see [Audio format](#audio-format---format)); see [Two modes](#two-modes-default-and---stem) for which tracks the pack gets |
+| `<id>_jcfx` (audio) | M4A or FLAC (see [Audio format](#audio-format---format)); see [Two modes](#two-modes-default-and---stem) for which tracks the pack gets |
 | `patches.plist` and the `.L6T` files | the recording's tone file (`tones/<recording>.json`): which Line 6 patch each guitar track uses where, with the `.L6T` files stored as they are (see [Tone changes](#tone-changes)) |
 | `info.plist` | `song`: title, artist, album, genre, publisher (`publishedBy`), composer (`writtenBy`), year (`copyright`) |
 | `tuning.plist` | `instruments` (tuning) on the score |
@@ -38,8 +38,8 @@ which has a place in the specification), and any warnings.
 
 | Value | Result |
 |---|---|
-| `flac` (default) | Lossless FLAC. The tool writes 4096-sample blocks. Blocks under 256 samples are valid, but macOS WebKit can't decode them, so Safari and the MajesticTab desktop app would fail to play the audio. |
-| `m4a` | AAC at 192 kbit/s in an MP4 container, with the index at the start of the file. The files are smaller, but the encoding is lossy. |
+| `m4a` (default) | AAC at 192 kbit/s in an MP4 container, with the index at the start of the file. The files are smaller, but the encoding is lossy. |
+| `flac` | Lossless FLAC, in larger files. The tool writes 4096-sample blocks. Blocks under 256 samples are valid, but macOS WebKit can't decode them, so Safari and the MajesticTab desktop app would fail to play the audio. |
 
 Jammit's audio is already lossy, so FLAC doesn't restore quality; it only avoids a second lossy encode. `--format` applies to every recording, including the `--stem` mix. `mpak-join` reads both formats.
 
@@ -100,6 +100,69 @@ can set up the right tone at the right place.
 A change that cannot be placed is left out with a warning, and the rest of the file is kept: a marker that is not a section of
 the song (about 5% of the changes in the folders tried, mostly sections with a name that has a code too rare to learn), a marker
 that names two sections, or a beat outside the song. Where two changes fall at the same time the later one is kept.
+
+## Adding the stems to a Guitar Pro pack (`--align-to`)
+
+```
+jcf2mpak Another_Day_guitar.jcf.zip --align-to "Another Day.mpak"           # a pack with a .gp score and audio
+jcf2mpak Another_Day_*.jcf.zip --align-to "Another Day.gp" -o out.mpak      # a .gp file with embedded audio
+```
+
+Needs the zip of every part of the song, as `--stem` does; the other parts are looked up beside the zips given. The
+default output is `<artist> - <title> (aligned stems).mpak`.
+
+The output holds:
+
+| | Contents |
+|---|---|
+| Scores | the Guitar Pro score first (without any audio it carried, see below), then Jammit's PDF scores for every part |
+| Recordings | the stems (and `Other`, as with `--stem`) only. The reference's own recordings (the full mix, backing tracks and any others) are removed, with their audio and sync files, once aligned against |
+| Sync | for the Guitar Pro score, the reference's points moved onto Jammit's timeline; for the PDFs, Jammit's own cursor data |
+| Beats | Jammit's |
+
+Jammit's audio is not trimmed, padded, resampled or changed in level. Only the sync points move. The tool compares
+where the notes start in Jammit's full mix and in the reference audio, and fits a straight line: a start offset and a
+speed difference (two transfers of one recording can differ by a few hundredths of a percent, which is a tenth of a
+second by the end of a song). The reference may be a different mix or master. A different performance or edit is refused.
+The run prints the offset, the speed and how well the line fits.
+
+The stems are therefore on a different timeline from the reference's recordings, and have their own sync. The
+reference's sync is only as accurate as it was: moving it does not correct bars that were placed early or late.
+
+| Option | Meaning |
+|---|---|
+| `--keep-reference` | keep the reference's recordings after the stems, with their audio and sync files unchanged, and store the Guitar Pro score exactly as supplied |
+| `--recording ID` | the full mix recording of an `.mpak` to align to (default: its first original recording) |
+
+Without `--keep-reference`, a `.gp` score that carries audio is not stored as supplied. The tool cuts out
+the backing track, the audio and the sync points, and leaves the rest of the score as it was. The bars do not change,
+so the pack's sync points still apply; the score's `sha256` and `size` are those of the new file.
+
+The reference must hold its audio (a file in the pack, or audio embedded in the `.gp`). A YouTube link alone cannot be
+aligned.
+
+### Getting the file from guitar-tab-sync-service (`--align-to-gtss`)
+
+Instead of a file, give the address of a running
+[guitar-tab-sync-service](https://github.com/cgarst/guitar-tab-sync-service), which makes one:
+
+```
+jcf2mpak Another_Day_guitar.jcf.zip --align-to-gtss 127.0.0.1:47810
+jcf2mpak Another_Day_guitar.jcf.zip --align-to-gtss 127.0.0.1:47810 --gtss-token <token>   # a service that asks for one
+```
+
+The tool searches the service for the song's artist and title from `info.plist`, takes the first match, and aligns to
+its full band pack. Everything under [`--align-to`](#adding-the-stems-to-a-guitar-pro-pack---align-to) applies, with
+that pack as the reference.
+
+- The address is `host:port`, which means `http`; give `https://...` for a service behind TLS. A path prefix is kept.
+- `--gtss-token` is optional: only a service that was set up with an access token needs it.
+- The tool prints the job's progress and waits as long as the job takes. If you press Ctrl-C, the job keeps running on
+  the service, and the same command picks it up. If the service has deleted a finished job's files, the song is run
+  again.
+- The download is deleted after the run.
+- The tool prints the artist and song it was matched to (`gtss matched:`) and the song's page at the tab source. Check
+  them: a different song or performance is refused at alignment.
 
 ## How the cursor data works
 

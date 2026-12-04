@@ -27,6 +27,7 @@ from .tones import convert_tones
 
 INSTRUMENTS = {0: "guitar", 1: "bass", 2: "drums", 3: "keys", 4: "vocals"}
 KIND_NAME = {"n": "Score", "t": "Tablature"}
+ORIGIN = "Jammit"  # SPEC section 6.4: scores with the same origin are one set a reader can show as one entry
 PITCH_NAME = re.compile(r"[A-G][#b]?(-?[0-9])?")  # the manifest schema's tuning entry
 PLACEHOLDER_STRINGS = {"C-1", ""}  # tuning.plist pads the string list with these
 
@@ -82,22 +83,13 @@ def _song(jcf: Jcf, length_ms: int | None, report: Report) -> dict:
     return song
 
 
-def _grid(beats: list[dict]) -> list[int]:
-    """The beat positions in milliseconds, made strictly increasing."""
-    times: list[int] = []
-    for b in beats:
-        t = round(float(b["position"]) * 1000)
-        times.append(t if not times or t > times[-1] else times[-1] + 1)
-    return times
-
-
 def instrument_of(jcf: Jcf) -> str | None:
     v = jcf.info.get("instrument")
     return INSTRUMENTS.get(v) if isinstance(v, int) else None
 
 
 def convert(jcf: Jcf, out: Path, systems_per_page: int = 7, quality: int = 90, work: Path | None = None,
-            companions: Sequence[Jcf] = (), audio_format: str = "flac") -> Report:
+            companions: Sequence[Jcf] = (), audio_format: str = "m4a") -> Report:
     """`companions` are the folders of the other instruments of the same song. With any, the pack holds the stems of
     every folder (the score and the cursor are the primary folder's) and no Band track: the full mix and every
     mix without a part is the stems played together."""
@@ -116,23 +108,24 @@ def convert(jcf: Jcf, out: Path, systems_per_page: int = 7, quality: int = 90, w
             work_ctx.cleanup()
 
 
-def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, report: Report,
-             companions: list[Jcf], audio_format: str) -> Report:
-    instrument = instrument_of(jcf)
+def beat_times_ms(beats: list[dict]) -> list[int]:
+    """The beats' times in milliseconds, strictly increasing."""
+    times: list[int] = []
+    for b in beats:
+        t = round(float(b["position"]) * 1000)
+        times.append(t if not times or t > times[-1] else times[-1] + 1)
+    return times
+
+
+def build_scores(jcf: Jcf, times: list[int], per_page: int, quality: int, work: Path, report: Report,
+                 used_ids: set[str]) -> tuple[list[dict], list[Path], dict[str, dict]]:
+    """A PDF for each notation and tab strip set of a folder: the manifest entries, the PDF of each, and the sync
+    points (score id -> sync file without its `recording`) on the folder's own timeline `times`."""
     beats = jcf.beats
-    if not beats:
-        report.warnings.append("no beats.plist: the file has no beat grid and no sync")
-    times = _grid(beats)
-
-    entries: list[tuple[str, Path, bool]] = []  # (archive name, file, store)
-    integrity: dict[str, dict] = {}  # sync and beat file -> {size, sha256}, for the manifest's `entries`
+    instrument = instrument_of(jcf)
     manifest_scores: list[dict] = []
-    manifest_recs: list[dict] = []
-    sync_files: dict[str, dict] = {}  # score id -> sync doc (recording filled in below)
-    tone_used: dict[Path, set[str]] = {}  # folder -> the patch files that went into the pack
-    used_ids: set[str] = set()
-
-    # --- scores -------------------------------------------------------------------------------------------------
+    score_files: list[Path] = []
+    sync_files: dict[str, dict] = {}
     nowline = {(t.name, t.kind): t for t in jcf.nowline}
     notation_tracks = [t for t in jcf.tracks if t.cls == "JMFileTrack" and jcf.strips(t.identifier, "n")]
     for tr in notation_tracks:
@@ -154,12 +147,13 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
             pdf = work / f"{sid}.pdf"
             geo = build_pdf(strips, pdf, interval, systems, per_page, quality)
             entry = {"id": sid, "label": label, "path": f"score/{sid}.pdf", "format": "pdf",
-                     "sha256": sha256_file(pdf), "size": pdf.stat().st_size, "name": f"{sid}.pdf", "pages": geo.pages}
+                     "sha256": sha256_file(pdf), "size": pdf.stat().st_size, "name": f"{sid}.pdf", "pages": geo.pages,
+                     "origin": ORIGIN}
             strings = _tuning(jcf, tr, instrument)
             if strings:
                 entry["instruments"] = [{"name": tr.title, "tuning": strings}]
             manifest_scores.append(entry)
-            entries.append((entry["path"], pdf, False))
+            score_files.append(pdf)
             report.carried.append(f"score '{label}': {geo.pages} pages, {geo.systems} systems")
 
             if node_track and beats:
@@ -177,6 +171,26 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
                 report.carried.append(f"sync for '{label}': {len(points)} points")
             elif beats:
                 report.warnings.append(f"{label}: nowline.nodes has no map for it, so it has no sync")
+    return manifest_scores, score_files, sync_files
+
+
+def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, report: Report,
+             companions: list[Jcf], audio_format: str) -> Report:
+    instrument = instrument_of(jcf)
+    beats = jcf.beats
+    if not beats:
+        report.warnings.append("no beats.plist: the file has no beat grid and no sync")
+    times = beat_times_ms(beats)
+
+    entries: list[tuple[str, Path, bool]] = []  # (archive name, file, store)
+    integrity: dict[str, dict] = {}  # sync and beat file -> {size, sha256}, for the manifest's `entries`
+    manifest_recs: list[dict] = []
+    tone_used: dict[Path, set[str]] = {}  # folder -> the patch files that went into the pack
+    used_ids: set[str] = set()
+
+    # --- scores -------------------------------------------------------------------------------------------------
+    manifest_scores, score_files, sync_files = build_scores(jcf, times, per_page, quality, work, report, used_ids)
+    entries.extend((entry["path"], pdf, False) for entry, pdf in zip(manifest_scores, score_files))
     if not manifest_scores:
         raise ValueError("this song folder has no notation strips, so the pack would have no score")
 
@@ -294,7 +308,7 @@ def _convert(jcf: Jcf, out: Path, per_page: int, quality: int, work: Path, repor
             made = convert_tones(
                 folder, {t.identifier: (rec_ids[t.identifier], role_of[rec_ids[t.identifier]])
                          for t in folder.tracks if t.identifier in rec_ids},
-                times if folder is jcf else _grid(folder.beats), instrument_of(folder), patch_files, plist)
+                times if folder is jcf else beat_times_ms(folder.beats), instrument_of(folder), patch_files, plist)
             parts += made.parts
             tone_used[folder.root] = made.used
             report.carried += made.carried
