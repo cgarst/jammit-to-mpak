@@ -3,12 +3,14 @@ from __future__ import annotations
 import argparse
 import re
 import sys
+import tempfile
 from pathlib import Path
 
 from .align import AlignError
 from .audio import AUDIO_FORMATS, AudioError
 from .catalog import ALL_PARTS, expected_parts
 from .convert import INSTRUMENTS, Report, convert
+from .fetch import FetchError, fetch, server_url
 from .gpmpak import PackError, build
 from .jcf import JcfError, load, peek_info
 from .nowline import NowlineError
@@ -80,9 +82,12 @@ def _print_report(report: Report) -> None:
 
 
 def _main_align(args, sources: list[Path]) -> int:
-    """The stems of one song, aligned to the audio of a .gp or .mpak file. `sources` are zips or folders of the song;
-    its other parts are looked up beside them."""
+    """The stems of one song, aligned to the audio of a .gp or .mpak file, which is given or made by guitar-tab-sync-service. `sources`
+    are zips or folders of the song; its other parts are looked up beside them."""
+    flag = "--align-to-gtss" if args.align_to_gtss else "--align-to"
     try:
+        if args.align_to_gtss:
+            server_url(args.align_to_gtss)
         given: list[Path] = []
         for src in sources:
             if src.is_dir() and not (src / "info.plist").is_file():
@@ -91,7 +96,7 @@ def _main_align(args, sources: list[Path]) -> int:
                 given.append(src.resolve())
         songs = _song_groups(given)
         if len(songs) != 1 or any(not peek_info(p) for p in given):
-            raise PackError("--align-to needs the zips or folders of exactly one Jammit song")
+            raise PackError(f"{flag} needs the zips or folders of exactly one Jammit song")
         key = next(iter(songs))
         siblings = [p for g in {p.parent for p in given} for p in _find_inputs(g)]
         parts = _song_groups(given + [p for p in siblings if p not in given])[key]
@@ -101,13 +106,17 @@ def _main_align(args, sources: list[Path]) -> int:
         expected = expected_parts(artist, title)
         missing = [p for p in expected if p not in parts]
         if missing:
-            raise PackError(f"--align-to needs the zip of every part; missing {', '.join(missing)}")
+            raise PackError(f"{flag} needs the zip of every part; missing {', '.join(missing)}")
         name = f"{artist or 'Unknown'} - {title or 'Untitled'} (aligned stems).mpak"
         out = Path(args.output) if args.output else Path(re.sub(r'[\\/:*?"<>|]+', "_", name))
-        report = build(primary, [load(parts[p]) for p in expected if p != primary_part], Path(args.align_to), out,
-                       audio_format=args.format, recording=args.recording, stems_only=args.stems_only,
-                       systems_per_page=args.systems_per_page, quality=args.quality)
-    except (JcfError, NowlineError, AudioError, AlignError, PackError, ValueError) as e:
+        companions = [load(parts[p]) for p in expected if p != primary_part]
+        with tempfile.TemporaryDirectory(prefix="jcf2mpak-api-") as tmp:
+            reference = (fetch(args.align_to_gtss, args.gtss_token, " ".join(f"{artist} {title}".split()), Path(tmp))
+                         if args.align_to_gtss else Path(args.align_to))
+            report = build(primary, companions, reference, out,
+                           audio_format=args.format, recording=args.recording, keep_reference=args.keep_reference,
+                           systems_per_page=args.systems_per_page, quality=args.quality)
+    except (JcfError, NowlineError, AudioError, AlignError, PackError, FetchError, ValueError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
     print(f"wrote {out}")
@@ -174,7 +183,7 @@ def _convert_one(src: Path, output: Path | None, outdir: Path, used: set[Path], 
 
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(prog="jcf2mpak", description="Convert a Jammit song folder (.jcf, or a zip of one) to a Music Pack (.mpak). Given a folder of songs, converts every .zip and .jcf in it.")
-    ap.add_argument("input", nargs="+", help="a song folder, a .jcf.zip / .zip of one, or a folder holding several of these (with --align-to, any number of one song's zips)")
+    ap.add_argument("input", nargs="+", help="a song folder, a .jcf.zip / .zip of one, or a folder holding several of these (with --align-to or --align-to-gtss, any number of one song's zips)")
     ap.add_argument("-o", "--output", help="output file (default: '<artist> - <title>.mpak' in the current directory); with a folder of songs, the output directory")
     ap.add_argument("--systems-per-page", type=int, default=7, help="systems of music on each PDF page (default 7)")
     ap.add_argument("--quality", type=int, default=90, help="JPEG quality of the PDF pages, 1-95 (default 90)")
@@ -182,15 +191,21 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--overwrite", action="store_true", help="with a folder of songs, convert every song again instead of skipping those whose .mpak already exists")
     ap.add_argument("--stem", action="store_true", help="build the pack from the stems of every part (guitar, bass, drums, keys and vocals) instead of the Band track, so a reader can play any mix of them. Needs the zip of every part of the song, in the folder given or beside the zip given")
     ap.add_argument("--align-to", metavar="FILE", help="a .mpak with a Guitar Pro score and audio, or a .gp file with embedded audio: writes that score and audio as a .mpak with the song's stems as its default audio, their sync points moved from the audio's, and Jammit's PDF scores. Needs the zip of every part of the song, as --stem does")
-    ap.add_argument("--recording", metavar="ID", help="with --align-to an .mpak: the full mix recording to align to (default: its first original recording)")
-    ap.add_argument("--stems-only", action="store_true", help="with --align-to: remove all of the reference's recordings, and the audio and sync points embedded in a .gp score, so the stems are the only audio")
+    ap.add_argument("--align-to-gtss", metavar="HOST:PORT", help="as --align-to, but the file is the full band pack that guitar-tab-sync-service at this address makes for the song's artist and title; its job is waited for")
+    ap.add_argument("--gtss-token", metavar="TOKEN", help="with --align-to-gtss, optional: the access token, for a service that requires one")
+    ap.add_argument("--recording", metavar="ID", help="with an .mpak to align to: the full mix recording to align to (default: its first original recording)")
+    ap.add_argument("--keep-reference", action="store_true", help="with --align-to or --align-to-gtss: keep the reference's recordings, and the audio and sync points embedded in a .gp score (default: they are removed, so the stems are the only audio)")
     args = ap.parse_args(argv)
-    if args.align_to:
+    if args.align_to is not None and args.align_to_gtss is not None:
+        ap.error("give --align-to or --align-to-gtss, not both")
+    if args.gtss_token is not None and args.align_to_gtss is None:
+        ap.error("--gtss-token needs --align-to-gtss")
+    if args.align_to is not None or args.align_to_gtss is not None:
         return _main_align(args, [Path(p) for p in args.input])
-    if args.recording or args.stems_only:
-        ap.error("--recording and --stems-only need --align-to")
+    if args.recording or args.keep_reference:
+        ap.error("--recording and --keep-reference need --align-to or --align-to-gtss")
     if len(args.input) > 1:
-        ap.error("one input only, except with --align-to")
+        ap.error("one input only, except with --align-to or --align-to-gtss")
     src = Path(args.input[0])
     if args.stem:
         return _main_stems(args, src)

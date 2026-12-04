@@ -3,8 +3,8 @@
 The reference is either an .mpak with a `gp` score, or a `.gp` file with embedded audio. Jammit's audio is written as it
 is, as stem recordings, first in the pack. For the Guitar Pro score their sync points are the reference's, moved onto
 Jammit's timeline (see `align.py`). Jammit's notation follows as PDF scores with its own cursor data. The score, the
-audio and the sync files of the reference are not changed, unless only the stems are wanted: then the reference's
-recordings are removed, and so is the audio that a `.gp` score carries.
+reference's recordings are then removed, and so is the audio that a `.gp` score carries, unless they are to be kept:
+then the score, the audio and the sync files of the reference are not changed.
 """
 from __future__ import annotations
 
@@ -406,9 +406,10 @@ def _strip_scores(ref: _Reference, work: Path, report: Report) -> None:
 
 
 def build(jcf: Jcf, companions: Sequence[Jcf], reference: Path, out: Path, audio_format: str = "flac",
-          recording: str | None = None, stems_only: bool = False, systems_per_page: int = 7,
+          recording: str | None = None, keep_reference: bool = False, systems_per_page: int = 7,
           quality: int = 90) -> Report:
-    """Writes `out`: the reference (.mpak or .gp) with the stems of `jcf` and `companions` added as recordings."""
+    """Writes `out`: the score of the reference (.mpak or .gp) with the stems of `jcf` and `companions` as recordings.
+    With `keep_reference`, the reference's own recordings and the audio in its score stay too."""
     if audio_format not in AUDIO_FORMATS:
         raise ValueError(f"unsupported audio format {audio_format!r}; expected one of {', '.join(AUDIO_FORMATS)}")
     if out.resolve() == reference.resolve():
@@ -428,7 +429,7 @@ def build(jcf: Jcf, companions: Sequence[Jcf], reference: Path, out: Path, audio
         a = _align(jcf, ref, work, report)
         stems = _add_stems(jcf, list(companions), ref, a, audio_format, work, report, systems_per_page, quality)
         manifest = ref.manifest
-        if stems_only:
+        if not keep_reference:
             _remove_existing(ref, stems, report)
             try:
                 _strip_scores(ref, work, report)

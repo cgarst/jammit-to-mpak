@@ -89,8 +89,8 @@ The output holds:
 
 | | Contents |
 |---|---|
-| Scores | the Guitar Pro score first, stored exactly as supplied (but see `--stems-only`), then Jammit's PDF scores for every part |
-| Recordings | the stems (and `Other`, as with `--stem`) first, so they are the default; then the reference's own recordings, unchanged (none with `--stems-only`) |
+| Scores | the Guitar Pro score first (without any audio it carried, see below), then Jammit's PDF scores for every part |
+| Recordings | the stems (and `Other`, as with `--stem`) only. The reference's own recordings (the full mix, backing tracks and any others) are removed, with their audio and sync files, once aligned against |
 | Sync | for the Guitar Pro score, the reference's points moved onto Jammit's timeline; for the PDFs, Jammit's own cursor data |
 | Beats | Jammit's |
 
@@ -100,20 +100,43 @@ speed difference (two transfers of one recording can differ by a few hundredths 
 second by the end of a song). The reference may be a different mix or master. A different performance or edit is refused.
 The run prints the offset, the speed and how well the line fits.
 
-The stems are therefore on a different timeline from the reference's recordings, and each has its own sync. The
+The stems are therefore on a different timeline from the reference's recordings, and have their own sync. The
 reference's sync is only as accurate as it was: moving it does not correct bars that were placed early or late.
 
 | Option | Meaning |
 |---|---|
-| `--stems-only` | remove all of the reference's recordings (the full mix, backing tracks and any others) with their audio and sync files, so the stems are the only recordings. The reference is still aligned against first. A `.gp` score that carries audio is rewritten without it and without its own sync points (see below) |
+| `--keep-reference` | keep the reference's recordings after the stems, with their audio and sync files unchanged, and store the Guitar Pro score exactly as supplied |
 | `--recording ID` | the full mix recording of an `.mpak` to align to (default: its first original recording) |
 
-With `--stems-only`, a `.gp` score that carries audio is the one file that is not stored as supplied. The tool cuts out
+Without `--keep-reference`, a `.gp` score that carries audio is not stored as supplied. The tool cuts out
 the backing track, the audio and the sync points, and leaves the rest of the score as it was. The bars do not change,
 so the pack's sync points still apply; the score's `sha256` and `size` are those of the new file.
 
 The reference must hold its audio (a file in the pack, or audio embedded in the `.gp`). A YouTube link alone cannot be
 aligned.
+
+### Getting the file from guitar-tab-sync-service (`--align-to-gtss`)
+
+Instead of a file, give the address of a running
+[guitar-tab-sync-service](https://github.com/cgarst/guitar-tab-sync-service), which makes one:
+
+```
+jcf2mpak Another_Day_guitar.jcf.zip --align-to-gtss 127.0.0.1:47810
+jcf2mpak Another_Day_guitar.jcf.zip --align-to-gtss 127.0.0.1:47810 --gtss-token <token>   # a service that asks for one
+```
+
+The tool searches the service for the song's artist and title from `info.plist`, takes the first match, and aligns to
+its full band pack. Everything under [`--align-to`](#adding-the-stems-to-a-guitar-pro-pack---align-to) applies, with
+that pack as the reference.
+
+- The address is `host:port`, which means `http`; give `https://...` for a service behind TLS. A path prefix is kept.
+- `--gtss-token` is optional: only a service that was set up with an access token needs it.
+- The tool prints the job's progress and waits as long as the job takes. If you press Ctrl-C, the job keeps running on
+  the service, and the same command picks it up. If the service has deleted a finished job's files, the song is run
+  again.
+- The download is deleted after the run.
+- The tool prints the artist and song it was matched to (`gtss matched:`) and the song's page at the tab source. Check
+  them: a different song or performance is refused at alignment.
 
 ## How the cursor data works
 

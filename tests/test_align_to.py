@@ -104,7 +104,7 @@ def test_align_to_mpak_moves_the_sync_and_keeps_the_rest(song, tmp_path):
     pack, out = tmp_path / "ref.mpak", tmp_path / "out.mpak"
     make_pack(pack, song / "mix.wav", [round(on_reference(t), 3) for t in (2, 20, 40, 60)])
     assert main([*(str(song / p) for p in PARTS),
-                 "--align-to", str(pack), "-o", str(out)]) == 0
+                 "--align-to", str(pack), "--keep-reference", "-o", str(out)]) == 0
     z, m, sync = read(out)
     recs = m["recordings"]
     assert [r["role"] for r in recs] == ["stem"] * 5 + ["original", "backing"]  # stems first: the default
@@ -121,10 +121,10 @@ def test_align_to_mpak_moves_the_sync_and_keeps_the_rest(song, tmp_path):
         assert len(z.read(name)) == entry["size"]
 
 
-def test_stems_only_removes_every_existing_recording(song, tmp_path):
+def test_every_existing_recording_is_removed_by_default(song, tmp_path):
     pack, out = tmp_path / "ref.mpak", tmp_path / "out.mpak"
     make_pack(pack, song / "mix.wav", [{"timeMs": 500, "bar": 0}, {"timeMs": round(on_reference(20) * 1000), "bar": 1}])
-    assert main([*(str(song / p) for p in PARTS), "--align-to", str(pack), "--stems-only", "-o", str(out)]) == 0
+    assert main([*(str(song / p) for p in PARTS), "--align-to", str(pack), "-o", str(out)]) == 0
     z, m, sync = read(out)
     assert [r["role"] for r in m["recordings"]] == ["stem"] * 5  # the mix and the backing track are both gone
     assert "audio/mix.wav" not in z.namelist() and "sync/mix.json" not in z.namelist()
@@ -135,8 +135,8 @@ def test_stems_only_removes_every_existing_recording(song, tmp_path):
     assert sync["points"][0]["timeMs"] == pytest.approx(20000, abs=10)
 
 
-@pytest.mark.parametrize("stems_only", [False, True])
-def test_align_to_gp_file(song, tmp_path, stems_only):
+@pytest.mark.parametrize("keep", [False, True])
+def test_align_to_gp_file(song, tmp_path, keep):
     mp3 = tmp_path / "mix.wav"
     shutil.copy(song / "mix.wav", mp3)
     gp, out = tmp_path / "song.gp", tmp_path / "out.mpak"
@@ -154,12 +154,12 @@ def test_align_to_gp_file(song, tmp_path, stems_only):
         z.write(mp3, "Content/Assets/a.wav")
         z.writestr("meta.json", '{"hasAudio": true}')
         z.writestr("VERSION", "7.0")
-    flags = ["--stems-only"] if stems_only else []
+    flags = ["--keep-reference"] if keep else []
     assert main([*(str(song / p) for p in PARTS), "--align-to", str(gp), *flags, "-o", str(out)]) == 0
     z, m, sync = read(out)
     stored = z.read(m["scores"][0]["path"])
     assert sync["points"] == [{"timeMs": pytest.approx(20000, abs=10), "bar": 3, "occurrence": 0}]
-    if not stems_only:
+    if keep:
         assert stored == gp.read_bytes()
         assert [s["type"] for s in m["recordings"][-1]["sources"]] == ["file", "embedded"]
         return
