@@ -14,6 +14,7 @@ from .fetch import FetchError, fetch, server_url
 from .gpmpak import PackError, build
 from .jcf import JcfError, load, peek_info
 from .nowline import NowlineError
+from .runlog import logged
 
 
 def _find_inputs(folder: Path) -> list[Path]:
@@ -229,17 +230,24 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--gtss-token", metavar="TOKEN", help="with --align-to-gtss, optional: the access token, for a service that requires one")
     ap.add_argument("--recording", metavar="ID", help="with an .mpak to align to: the full mix recording to align to (default: its first original recording)")
     ap.add_argument("--keep-reference", action="store_true", help="with --align-to or --align-to-gtss: keep the reference's recordings, and the audio and sync points embedded in a .gp score (default: they are removed, so the stems are the only audio)")
+    ap.add_argument("--log", metavar="FILE", default="jcf2mpak.log", help="file that everything printed is also appended to; it is kept until you delete it (default: jcf2mpak.log in the current directory)")
     args = ap.parse_args(argv)
     if args.align_to is not None and args.align_to_gtss is not None:
         ap.error("give --align-to or --align-to-gtss, not both")
     if args.gtss_token is not None and args.align_to_gtss is None:
         ap.error("--gtss-token needs --align-to-gtss")
+    if args.align_to is None and args.align_to_gtss is None:
+        if args.recording or args.keep_reference:
+            ap.error("--recording and --keep-reference need --align-to or --align-to-gtss")
+        if len(args.input) > 1:
+            ap.error("one input only, except with --align-to or --align-to-gtss")
+    with logged(Path(args.log)):
+        return _run(args)
+
+
+def _run(args) -> int:
     if args.align_to is not None or args.align_to_gtss is not None:
         return _main_align(args, [Path(p) for p in args.input])
-    if args.recording or args.keep_reference:
-        ap.error("--recording and --keep-reference need --align-to or --align-to-gtss")
-    if len(args.input) > 1:
-        ap.error("one input only, except with --align-to or --align-to-gtss")
     src = Path(args.input[0])
     if args.stem:
         return _main_stems(args, src)

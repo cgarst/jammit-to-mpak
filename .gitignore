@@ -5,6 +5,7 @@ __pycache__/
 build/
 dist/
 *.mpak
+*.log
 *.jcf
 *.jcf.zip
 run.bat
