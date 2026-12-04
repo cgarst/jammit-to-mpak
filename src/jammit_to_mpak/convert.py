@@ -30,6 +30,7 @@ KIND_NAME = {"n": "Score", "t": "Tablature"}
 ORIGIN = "Jammit"  # SPEC section 6.4: scores with the same origin are one set a reader can show as one entry
 PITCH_NAME = re.compile(r"[A-G][#b]?(-?[0-9])?")  # the manifest schema's tuning entry
 PLACEHOLDER_STRINGS = {"C-1", ""}  # tuning.plist pads the string list with these
+NOTE_NAMES = ("C", "C#", "D", "D#", "E", "F", "F#", "G", "G#", "A", "A#", "B")
 
 
 @dataclass
@@ -50,9 +51,12 @@ def slug(text: str, used: set[str]) -> str:
 
 
 def _tuning(jcf: Jcf, track: Track, instrument: str | None) -> list[str] | None:
-    notes = (jcf.tuning.get("notes") or {}).get(instrument or "", {})
-    digits = re.search(r"(\d+)\s*$", track.title)
-    strings = notes.get(f"track{digits.group(1) if digits else 1}")
+    notes = jcf.tuning.get("notes") or {}
+    if isinstance(notes, list):  # some bass folders: one flat list of MIDI note numbers for the only part
+        strings = [NOTE_NAMES[n % 12] for n in notes if isinstance(n, int) and n > 0]
+    else:
+        digits = re.search(r"(\d+)\s*$", track.title)
+        strings = notes.get(instrument or "", {}).get(f"track{digits.group(1) if digits else 1}")
     if not isinstance(strings, list):
         return None
     strings = [s for s in strings if isinstance(s, str)]

@@ -173,3 +173,5 @@ def test_tuning_padding_and_invalid_names():
     assert _tuning(mk(["E", "A", "D", "G", "B", "E", ""]), tr, "guitar") == ["E", "A", "D", "G", "B", "E"]
     assert _tuning(mk(["E", "A", "D", "G", "B", "E", "C-1", ""]), tr, "guitar") == ["E", "A", "D", "G", "B", "E"]
     assert _tuning(mk(["E", "?", "D"]), tr, "guitar") is None
+    midi = NS(tuning={"notes": [36, 43, 48, 53], "offset": 0.0})
+    assert _tuning(midi, NS(title="Bass"), "bass") == ["C", "G", "C", "F"]
