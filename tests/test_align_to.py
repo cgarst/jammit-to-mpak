@@ -25,12 +25,13 @@ RATE, SECONDS = 44100, 70
 OFFSET, DRIFT = 1.5, 600e-6  # the reference: t_ref = OFFSET + t * (1 + DRIFT)
 
 
-def bursts(seed: int, offset: float = 0.0, drift: float = 0.0, rate: int = RATE) -> np.ndarray:
+def bursts(seed: int, offset: float = 0.0, drift: float = 0.0, rate: int = RATE,
+           seconds: float = SECONDS) -> np.ndarray:
     """Short noise bursts at irregular times, as heard on a timeline shifted by `offset` and `drift`."""
     rng = np.random.default_rng(seed)
-    out = np.zeros(int((SECONDS + max(offset, 0) + 1) * rate), np.float32)
+    out = np.zeros(int((seconds + max(offset, 0) + 1) * rate), np.float32)
     t = 0.5
-    while t < SECONDS - 0.5:
+    while t < seconds - 0.5:
         burst = rng.standard_normal(int(0.05 * rate)) * np.linspace(0.3, 0, int(0.05 * rate))
         at = int(round((offset + t * (1 + drift)) * rate))
         if 0 <= at < len(out) - len(burst):
@@ -80,6 +81,25 @@ def test_find_alignment_follows_a_speed_that_varies():
     assert a.knots is not None and a.speeds[0] < -0.008 and a.speeds[1] > -0.004
     for t in (2, 20, 40, 60, 68):
         assert a.to_source(when(t)) == pytest.approx(t, abs=0.03)
+    assert not a.jumps
+
+
+@pytest.mark.parametrize("size", [-0.24, 0.4])
+def test_find_alignment_follows_a_jump_in_the_delay(size):
+    seconds, at = 200, 120
+    source = bursts(1, rate=ANALYSIS_RATE, seconds=seconds)
+
+    def when(t):  # the speed is 0.35% off throughout, and the reference has `size` seconds more from `at` on
+        return OFFSET + t * 1.0035 + np.where(t < at, 0.0, size)
+
+    times = np.arange(int(when(seconds) * ANALYSIS_RATE)) / ANALYSIS_RATE
+    played = np.where(times < when(at - 1e-9), (times - OFFSET) / 1.0035, (times - OFFSET - size) / 1.0035)
+    reference = np.interp(played, np.arange(len(source)) / ANALYSIS_RATE, source, left=0, right=0).astype(np.float32)
+    a = find_alignment(reference, source)
+    assert len(a.jumps) == 1 and not a.unfit
+    assert a.jumps[0][0] == pytest.approx(at, abs=2) and a.jumps[0][1] == pytest.approx(size, abs=0.01)
+    for t in (20, 90, 105, 115, 117, 123, 125, 135, 180):
+        assert a.to_source(float(when(t))) == pytest.approx(t, abs=0.015)
 
 
 def test_bars_are_counted_only_for_a_score_without_repeats(tmp_path):

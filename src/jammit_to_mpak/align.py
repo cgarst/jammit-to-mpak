@@ -4,7 +4,9 @@ A moment at `t` seconds in the source is at `offset + t * (1 + drift)` in the re
 song starts in the reference. `drift` is a speed difference: two transfers of one tape rarely run at exactly the same
 speed. It is often a few tenths of a percent and can be a few percent, so the search first tries a range of speeds:
 at the wrong one the two do not seem to be the same audio at all. Where no single speed fits the whole song, the delay
-between the two is followed along it instead, and `Alignment.knots` holds that curve.
+between the two is followed along it instead, and `Alignment.knots` holds that curve. A curve changes slowly, so where
+one recording has a little more or less in it than the other (an edit), it is wrong for a stretch around that place;
+there it is replaced by the straight lines on both sides, with a sudden jump between them.
 
 The two need not be the same mix, so the search compares onsets (where energy rises in each frequency band), which
 survive remixing and mastering, and not the waveforms.
@@ -39,6 +41,12 @@ _TRACK_SEARCH_S = 6.0   # either side of the straight line that the search start
 _TRACK_SPEEDS = np.arange(-0.008, 0.00801, 0.002)  # local speeds around the starting one
 _TRACK_SLOPE = 0.01     # the most the delay changes, per second of the source
 _SMOOTH_S = 20          # half the width of the stretch that each point of the curve is fitted over
+# a jump in the delay
+_SIDE_S = 30            # of the curve on each side of the stretch that does not fit, which a line is fitted to
+_MARGINS_S = (10, 25)   # between that stretch and the sides, tried in turn: the curve is wrong for some way beyond it
+_SHORT_S = 6            # the windows that the sides and the place of the jump are measured with
+_SIDE_RMS_S = 0.01      # a side that is further than this from a straight line is not one
+_LEAST_JUMP_S = 0.05
 
 
 class AlignError(RuntimeError):
@@ -57,6 +65,7 @@ class Alignment:
     knots: tuple[np.ndarray, np.ndarray] | None = None  # (source times, reference times) when the speed varies
     speeds: tuple[float, float] = (0.0, 0.0)            # with knots: the least and the greatest drift along the song
     unfit: tuple[tuple[float, float], ...] = ()         # stretches of the source that do not fit, in seconds
+    jumps: tuple[tuple[float, float], ...] = ()         # (source time, change of the delay) where the delay jumps
 
     def to_source(self, t: float) -> float:
         """A time on the reference's timeline, on the source's."""
@@ -293,6 +302,116 @@ def _stretches(times: np.ndarray, bad: np.ndarray) -> tuple[tuple[float, float],
     return tuple(out)
 
 
+def _warped(source: np.ndarray, knots: tuple[np.ndarray, np.ndarray], first: float, length: float) -> np.ndarray:
+    """`length` seconds of `source` as it is heard on the reference's timeline, from `first` seconds on that timeline."""
+    at = first + np.arange(int(length * ANALYSIS_RATE)) / ANALYSIS_RATE
+    return np.interp(np.interp(at, knots[1], knots[0]), np.arange(len(source)) / ANALYSIS_RATE, source,
+                     left=0, right=0).astype(np.float32)
+
+
+def _short_window(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarray], t: float,
+                  search: float) -> tuple[float, float] | None:
+    """(delay, correlation) of a short window around `t` in the source, near where `knots` put it. `ref` is onsets."""
+    first = float(np.interp(t, *knots)) - _SHORT_S / 2
+    low, size, reach = round(first * _FRAMES_PER_S), _SHORT_S * _FRAMES_PER_S, round(search * _FRAMES_PER_S)
+    if low < reach or low + size + reach > len(ref):
+        return None
+    lead = _FRAMES_PER_S // 2  # onsets near the edge of a signal are not like those within it
+    piece = onsets(_warped(source, knots, (low - lead) / _FRAMES_PER_S, _SHORT_S + 1))[lead:lead + size]
+    if not piece.any():
+        return None
+    near = ref[low - reach:low + size + reach]
+    energy = np.concatenate([[0.0], np.cumsum(near ** 2)])
+    r = _correlate(near, piece) / np.maximum(np.sqrt((energy[size:] - energy[:-size]) * (piece @ piece)), 1e-12)
+    i = int(np.argmax(r))
+    return float(np.interp(t, *knots)) - t + (i - reach) / _FRAMES_PER_S, float(r[i])
+
+
+def _side(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarray], first: float,
+          last: float) -> np.ndarray | None:
+    """The straight line `delay = p[0] * t + p[1]` that the source follows from `first` to `last`, if it follows one."""
+    rows = []
+    for t in np.arange(first, last + 0.1, 2.0):
+        found = _short_window(ref, source, knots, t, 2 * _FIT_S)
+        if found and found[1] >= _MIN_MATCH:
+            rows.append((t, *found))
+    if len(rows) < 0.7 * ((last - first) // 2 + 1):
+        return None
+    t, delay, weight = np.array(rows).T
+    line = np.polyfit(t, delay, 1, w=weight)
+    return line if np.sqrt(np.mean((delay - np.polyval(line, t)) ** 2)) <= _SIDE_RMS_S else None
+
+
+def _through(line: np.ndarray, first: float, last: float) -> tuple[np.ndarray, np.ndarray]:
+    t = np.array([first, last])
+    return t, t + np.polyval(line, t)
+
+
+def _jump(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarray], low: float,
+          high: float) -> tuple[tuple[np.ndarray, np.ndarray], tuple[float, float]] | None:
+    """`knots` with the curve from `low` to `high` replaced by the lines on both sides and a jump between them, and
+    (source time, size) of the jump."""
+    length = len(source) / ANALYSIS_RATE
+    if low - _SIDE_S < 0 or high + _SIDE_S > length:
+        return None
+    before = _side(ref, source, knots, low - _SIDE_S, low)
+    after = _side(ref, source, knots, high, high + _SIDE_S)
+    if before is None or after is None:
+        return None
+    size = float(np.polyval(after, (low + high) / 2) - np.polyval(before, (low + high) / 2))
+    if abs(size) < _LEAST_JUMP_S:
+        return None
+    times = np.arange(low, high, 1.0)
+    match = np.zeros((2, len(times)))  # how well each line fits at each time
+    for i, line in enumerate((before, after)):
+        along = _through(line, low - _SIDE_S, high + _SIDE_S)
+        for k, t in enumerate(times):
+            found = _short_window(ref, source, along, t, _FIT_S)
+            match[i, k] = found[1] if found else 0.0
+    # the jump goes where the most is gained by following the first line up to it and the second from there
+    gain = np.concatenate([[0.0], np.cumsum(match[0] - match[1])])
+    at = low - 0.5 + float(gain.argmax())
+    half = max(abs(size), 0.05)  # a jump back takes this long at least, so that the times stay in order
+    if not low < at - half < at + half < high:
+        return None
+    t = np.array([low, at - half, at + half, high])
+    value = t + np.concatenate([np.polyval(before, t[:2]), np.polyval(after, t[2:])])
+    source_knots, reference_knots = knots
+    head, tail = source_knots < low, source_knots > high
+    new = (np.concatenate([source_knots[head], t, source_knots[tail]]),
+           np.concatenate([reference_knots[head], value, reference_knots[tail]]))
+    return (new, (float(at), size)) if np.all(np.diff(new[1]) > 0) else None
+
+
+def _measured(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, ...]:
+    """(windows on the reference's timeline, once the source is warped by `knots`; their times in the source)."""
+    rows = _window_lags(ref, onsets(_warped(source, knots, 0.0, float(np.interp(len(source) / ANALYSIS_RATE, *knots)))), 0)
+    return rows, np.interp(rows[:, 0], knots[1], knots[0]) if len(rows) else rows
+
+
+def _with_jumps(ref: np.ndarray, source: np.ndarray, a: Alignment) -> Alignment:
+    """`a` with a jump in place of the curve in each stretch that does not fit where that makes it fit better. `ref` is
+    onsets, `source` audio."""
+    for first, last in a.unfit:
+        rows, at = _measured(ref, source, a.knots)
+        fit = np.abs(rows[:, 1]) <= _FIT_S
+        for margin in _MARGINS_S:
+            found = _jump(ref, source, a.knots, first - margin, last + margin)
+            if not found:
+                continue
+            knots, jump = found
+            new_rows, new_at = _measured(ref, source, knots)
+            new_fit = np.abs(new_rows[:, 1]) <= _FIT_S
+            # more windows must fit than before, and none that fitted may be lost
+            lost = any(not new_fit[np.abs(new_at - t) < _STEP_S / 2].any() for t in at[fit])
+            if new_fit.sum() <= fit.sum() or lost:
+                continue
+            a = _result(new_rows, new_rows[:, 1], offset=float(np.interp(0.0, *knots)), drift=a.drift, knots=knots,
+                        speeds=a.speeds, unfit=_stretches(new_at, ~new_fit), jumps=(*a.jumps, jump))
+            break
+    return a
+
+
 def _curve(reference: np.ndarray, source: np.ndarray, ref: np.ndarray, speed: float, lag: float) -> Alignment | None:
     """The alignment with a delay that varies, near a start. `ref` is the onsets of `reference`."""
     found = _delay_path(reference, source, speed, lag)
@@ -359,4 +478,4 @@ def find_alignment(reference: np.ndarray, source: np.ndarray) -> Alignment:
         raise AlignError(f"the audio does not match: only {best.windows} of {round(counted(best))} windows agree "
                          f"(correlation {best.match:.2f}). Is it the same performance? A different edit or a live "
                          "version cannot be aligned")
-    return best
+    return best if best.knots is None else _with_jumps(ref, source, best)

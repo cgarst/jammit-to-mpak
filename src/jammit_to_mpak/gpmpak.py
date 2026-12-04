@@ -321,6 +321,9 @@ def _align(jcf: Jcf, ref: _Reference, work: Path, report: Report) -> Alignment:
     if a.knots is not None:
         report.carried.append(f"alignment: the speed varies, from {a.speeds[0] * 100:+.2f}% to "
                               f"{a.speeds[1] * 100:+.2f}%, and is followed along the song")
+    for at, size in a.jumps:
+        report.carried.append(f"alignment: the delay jumps by {size:+.3f} s at {_clock(at)} of Jammit's audio, as at an "
+                              "edit in one of the two, and is followed")
     report.carried.append(f"alignment fit: {a.windows} of {a.total} windows, {a.error_ms:.1f} ms RMS, "
                           f"{a.worst_ms:.1f} ms at worst")
     if a.error_ms > 10:
