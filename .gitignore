@@ -7,3 +7,6 @@ dist/
 *.mpak
 *.jcf
 *.jcf.zip
+run.bat
+run.sh
+*~

@@ -86,9 +86,9 @@ def test_cli_needs_every_part(tmp_path, capsys):
     assert main([str(songs / "guitar.jcf.zip"), "--stem", "-o", str(tmp_path / "x.mpak")]) == 1
     assert "missing vocals" in capsys.readouterr().err
     assert not (tmp_path / "x.mpak").exists()
-    assert main([str(songs), "--stem", "-o", str(tmp_path / "o")]) == 0  # a folder: the incomplete song is skipped
+    assert main([str(songs), "--stem", "-o", str(tmp_path / "o")]) == 0  # a folder: the incomplete song falls back to guitar, no stems
     assert "missing vocals" in capsys.readouterr().out
-    assert not list((tmp_path / "o").glob("*.mpak"))
+    assert [f.name for f in (tmp_path / "o").glob("*.mpak")] == ["Test Artist - Test Song.mpak"]
 
 
 def test_cli_with_every_part(tmp_path):

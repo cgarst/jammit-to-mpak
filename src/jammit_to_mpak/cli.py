@@ -134,8 +134,16 @@ def _main_stems(args, src: Path) -> int:
             expected = expected_parts(artist, title)
             missing = [p for p in expected if p not in parts]
             if missing:
-                skipped += 1
-                print(f"skipped {next(iter(parts.values())).name}: missing {', '.join(missing)}")
+                if "guitar" in parts:  # can't do stems: fall back to the guitar part's own pack, with its Band track
+                    print(f"[{i}/{len(groups)}] {parts['guitar']}")
+                    print(f"no stems: missing {', '.join(missing)}; converting the guitar part without stems")
+                    result = _convert_one(parts["guitar"], None, outdir, set(), args, skip_existing=not args.overwrite)
+                    done += result == 0
+                    skipped += result == SKIPPED
+                    failed += result == 1
+                else:
+                    skipped += 1
+                    print(f"skipped {next(iter(parts.values())).name}: missing {', '.join(missing)}")
                 continue
             first_part = next(p for p in expected if p in parts)
             print(f"[{i}/{len(groups)}] {parts[first_part]}")
