@@ -405,7 +405,7 @@ def _strip_scores(ref: _Reference, work: Path, report: Report) -> None:
                               f"and {removed.points} sync points")
 
 
-def build(jcf: Jcf, companions: Sequence[Jcf], reference: Path, out: Path, audio_format: str = "flac",
+def build(jcf: Jcf, companions: Sequence[Jcf], reference: Path, out: Path, audio_format: str = "m4a",
           recording: str | None = None, keep_reference: bool = False, systems_per_page: int = 7,
           quality: int = 90) -> Report:
     """Writes `out`: the score of the reference (.mpak or .gp) with the stems of `jcf` and `companions` as recordings.

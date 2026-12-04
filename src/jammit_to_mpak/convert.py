@@ -85,7 +85,7 @@ def instrument_of(jcf: Jcf) -> str | None:
 
 
 def convert(jcf: Jcf, out: Path, systems_per_page: int = 7, quality: int = 90, work: Path | None = None,
-            companions: Sequence[Jcf] = (), audio_format: str = "flac") -> Report:
+            companions: Sequence[Jcf] = (), audio_format: str = "m4a") -> Report:
     """`companions` are the folders of the other instruments of the same song. With any, the pack holds the stems of
     every folder (the score and the cursor are the primary folder's) and no Band track: the full mix and every
     mix without a part is the stems played together."""

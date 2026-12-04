@@ -30,7 +30,7 @@ def test_layout_and_order(packed):
     z, m, _, _ = packed
     names = z.namelist()
     assert names[0] == "manifest.json" and "mimetype" not in names
-    assert {"score/guitar-1-tablature.pdf", "score/guitar-1-score.pdf", "audio/band.flac", "audio/guitar-1.flac",
+    assert {"score/guitar-1-tablature.pdf", "score/guitar-1-score.pdf", "audio/band.m4a", "audio/guitar-1.m4a",
             "beats/band.json", "sync/band-guitar-1-score.json", "sync/band-guitar-1-tablature.json"} <= set(names)
     assert all(i.compress_type == zipfile.ZIP_STORED for i in z.infolist() if i.filename.startswith("audio/"))
 
@@ -111,10 +111,14 @@ def test_validates_against_the_specification_reference_tool(packed):
     assert run.returncode == 0 and "0 warnings" in run.stdout, run.stdout + run.stderr
 
 
-def test_flac_block_size_is_one_webkit_can_decode(packed):
+def test_flac_block_size_is_one_webkit_can_decode(tmp_path):
     # Blocks under 256 samples are valid FLAC, but macOS WebKit cannot decode them (see audio.py)
-    z, _, _, _ = packed
-    for name in (n for n in z.namelist() if n.endswith(".flac")):
+    out = tmp_path / "out.mpak"
+    assert main([str(make_jcf(tmp_path / "song")), "-o", str(out), "--format", "flac"]) == 0
+    z = zipfile.ZipFile(out)
+    names = [n for n in z.namelist() if n.endswith(".flac")]
+    assert names
+    for name in names:
         data = z.read(name)
         # fLaC, then the STREAMINFO header (4 bytes), then the minimum and maximum block size as 16-bit numbers
         assert data[:4] == b"fLaC"
@@ -143,10 +147,10 @@ def test_sizes_and_entries_are_true(packed):
         assert info == {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
 
 
-def test_m4a_format_via_cli(tmp_path):
+def test_m4a_is_the_default_of_the_cli(tmp_path):
     jcf_dir = make_jcf(tmp_path / "song")
     out = tmp_path / "out.mpak"
-    assert main([str(jcf_dir), "-o", str(out), "--format", "m4a"]) == 0
+    assert main([str(jcf_dir), "-o", str(out)]) == 0
     with zipfile.ZipFile(out) as z:
         m = json.loads(z.read("manifest.json"))
         names = set(z.namelist())

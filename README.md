@@ -1,7 +1,7 @@
 # jammit-to-mpak
 
 Converts a Jammit song folder (`.jcf`, or a zip of one) into a [Music Pack](https://github.com/cgarst/MusicPackSpec)
-(`.mpak`) file: the notation as PDF, the audio as FLAC (or AAC in an `.m4a`, with `--format m4a`), and the cursor data as sync
+(`.mpak`) file: the notation as PDF, the audio as AAC in an `.m4a` (or FLAC, with `--format flac`), and the cursor data as sync
 points, so a reader can follow the score along with the recording.
 
 [MajesticTab](https://github.com/cgarst/majestictab) is a compatible Music Pack reader.
@@ -10,7 +10,7 @@ points, so a reader can follow the score along with the recording.
 pip install -e .
 jcf2mpak "Dream_Theater_Under_a_Glass_Moon_guitar.jcf.zip"          # writes "Dream Theater - Under a Glass Moon.mpak"
 jcf2mpak song_folder -o out.mpak --systems-per-page 7
-jcf2mpak song_folder --format m4a                                   # smaller AAC audio instead of FLAC
+jcf2mpak song_folder --format flac                                  # lossless FLAC audio instead of AAC
 jcf2mpak ~/Jammit/songs -o ~/mpaks                                  # a folder of songs: converts every .zip and .jcf in it
 ```
 
@@ -24,7 +24,7 @@ Needs Python 3.10+, Pillow, NumPy, and `ffmpeg`/`ffprobe` on the PATH (Jammit's 
 | `nowline.nodes` | a `pdf` sync file for each score: every beat gets a page and an `x`, `y` position |
 | `beats.plist` | the recording's beat file (`beats/<recording>.json`), with downbeats |
 | `sections.plist` | `sections` in the beat file, named from the section codes |
-| `<id>_jcfx` (audio) | FLAC or M4A (see [Audio format](#audio-format---format)); see [Two modes](#two-modes-default-and---stem) for which tracks the pack gets |
+| `<id>_jcfx` (audio) | M4A or FLAC (see [Audio format](#audio-format---format)); see [Two modes](#two-modes-default-and---stem) for which tracks the pack gets |
 | `info.plist` | `song`: title, artist, album, genre, publisher (`publishedBy`), composer (`writtenBy`), year (`copyright`) |
 | `tuning.plist` | `instruments` (tuning) on the score |
 
@@ -37,8 +37,8 @@ which has a place in the specification), and any warnings.
 
 | Value | Result |
 |---|---|
-| `flac` (default) | Lossless FLAC. The tool writes 4096-sample blocks. Blocks under 256 samples are valid, but macOS WebKit can't decode them, so Safari and the MajesticTab desktop app would fail to play the audio. |
-| `m4a` | AAC at 192 kbit/s in an MP4 container, with the index at the start of the file. The files are smaller, but the encoding is lossy. |
+| `m4a` (default) | AAC at 192 kbit/s in an MP4 container, with the index at the start of the file. The files are smaller, but the encoding is lossy. |
+| `flac` | Lossless FLAC, in larger files. The tool writes 4096-sample blocks. Blocks under 256 samples are valid, but macOS WebKit can't decode them, so Safari and the MajesticTab desktop app would fail to play the audio. |
 
 Jammit's audio is already lossy, so FLAC doesn't restore quality; it only avoids a second lossy encode. `--format` applies to every recording, including the `--stem` mix. `mpak-join` reads both formats.
 

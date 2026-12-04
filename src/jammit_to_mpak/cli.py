@@ -187,7 +187,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("-o", "--output", help="output file (default: '<artist> - <title>.mpak' in the current directory); with a folder of songs, the output directory")
     ap.add_argument("--systems-per-page", type=int, default=7, help="systems of music on each PDF page (default 7)")
     ap.add_argument("--quality", type=int, default=90, help="JPEG quality of the PDF pages, 1-95 (default 90)")
-    ap.add_argument("--format", choices=sorted(AUDIO_FORMATS), default="flac", help="audio format for recordings: flac (lossless) or m4a (AAC, smaller) (default flac)")
+    ap.add_argument("--format", choices=sorted(AUDIO_FORMATS), default="m4a", help="audio format for recordings: m4a (AAC, smaller) or flac (lossless) (default m4a)")
     ap.add_argument("--overwrite", action="store_true", help="with a folder of songs, convert every song again instead of skipping those whose .mpak already exists")
     ap.add_argument("--stem", action="store_true", help="build the pack from the stems of every part (guitar, bass, drums, keys and vocals) instead of the Band track, so a reader can play any mix of them. Needs the zip of every part of the song, in the folder given or beside the zip given")
     ap.add_argument("--align-to", metavar="FILE", help="a .mpak with a Guitar Pro score and audio, or a .gp file with embedded audio: writes that score and audio as a .mpak with the song's stems as its default audio, their sync points moved from the audio's, and Jammit's PDF scores. Needs the zip of every part of the song, as --stem does")
