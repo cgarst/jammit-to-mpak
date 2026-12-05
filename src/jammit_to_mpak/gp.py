@@ -113,10 +113,14 @@ def played_bars(path: Path) -> list[tuple[int, int]]:
     passes = [0] * len(marks)
     start, turn, closed, i = 0, 1, False, 0  # `turn` is the pass through the repeat that starts at bar `start`
     # `closed`: that repeat has had its last pass
+    held: set[int] = set()  # the endings of a bracket that runs on over unmarked bars, up to the bar that closes the repeat
     while i < len(marks):
-        opens, count, endings = marks[i]
+        opens, count, marked = marks[i]
         if opens and i != start:
-            start, turn, closed = i, 1, False
+            start, turn, closed, held = i, 1, False, set()
+        endings = marked or held
+        if marked:
+            held = set() if closed else marked  # after the last pass, only the marked bar is known to be in the ending
         if closed and count is not None and not endings:
             return []  # a second closing with no opening of its own
         if closed and not endings:
@@ -124,10 +128,11 @@ def played_bars(path: Path) -> list[tuple[int, int]]:
         if not endings or turn in endings:
             played.append((i, passes[i]))
             passes[i] += 1
-            if count is not None and turn < count:
+        if count is not None:
+            held = set()
+            if turn < count:  # also from an ending that this pass leaves out, as in "1 3" followed by a closing "2"
                 turn, closed, i = turn + 1, False, start
                 continue
-        if count is not None and turn >= count:
             closed = True
         i += 1
     return played

@@ -234,6 +234,15 @@ def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Re
 
     points = doc.get("points") or []
     if points and not isinstance(points[0], dict):  # bar times: the n-th number is the n-th played bar
+        # A reader ignores the whole of a list that is longer than the score (SPEC section 9.1). One time too many is
+        # where the last bar ends; more than that is another bar layout, which cutting the end off would not mend.
+        if played and len(points) == len(played) + 1:
+            points = points[:-1]
+            report.warnings.append(f"{label}: the reference lists one bar time more than the score plays bars; the "
+                                   "last is left out")
+        elif played and len(points) > len(played):
+            report.warnings.append(f"{label}: the reference lists {len(points)} bar times and the score plays "
+                                   f"{len(played)} bars: a reader will ignore them all")
         times = [move(t * 1000) for t in points]
         # A number cannot be left out without moving every later one to the bar before it.
         early = times[0] < -100

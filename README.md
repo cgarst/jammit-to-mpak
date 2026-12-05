@@ -147,6 +147,10 @@ and the early bars are left out. This works only for a `.gp` score without jumps
 times than the score has played bars, counting its repeats and alternate endings;
 otherwise such a song is refused. Bars that the reference gives the same time are set 1 ms apart, with a warning.
 
+A reader ignores a whole list of bar times that is longer than the score plays bars. Where the list has one time too
+many, which is where the last bar ends, that time is left out, with a warning. A longer surplus is kept as it is, and
+the run warns that a reader will ignore the list.
+
 The stems are therefore on a different timeline from the reference's recordings, and have their own sync. The
 reference's sync is only as accurate as it was: moving it does not correct bars that were placed early or late.
 

@@ -132,6 +132,11 @@ def rep(start=False, end=0, endings=""):
     (["", rep(start=True), rep(end=2), ""], [0, 1, 2, 1, 2, 3]),
     (["", rep(start=True), rep(end=2, endings="1"), rep(endings="2"), ""], [0, 1, 2, 1, 3, 4]),
     ([rep(start=True), rep(end=3, endings="1 2"), rep(endings="3"), rep(start=True, end=2)], [0, 1, 0, 1, 0, 2, 3, 3]),
+    # the closing bar is an ending that the first pass leaves out
+    ([rep(start=True), rep(endings="1 3"), rep(end=4, endings="2"), rep(endings="4"), ""],
+     [0, 1, 0, 2, 0, 1, 0, 3, 4]),
+    # an ending of two bars, of which only the first is marked
+    ([rep(start=True), "", rep(endings="1"), rep(end=2), rep(endings="2"), ""], [0, 1, 2, 3, 0, 1, 4, 5]),
     (["<Directions/>"], []),
     ([rep(end=2), "", rep(end=2)], []),  # the second closing has no opening
 ])
@@ -165,8 +170,17 @@ def test_bars_before_the_audio_become_points_that_name_their_bar():
                       {"timeMs": 3500, "bar": 2}]
     with pytest.raises(PackError, match="no place on the stems"):  # no playback order, as for a score with a D.S.
         moved([0.5, 2.5, 4.5], 5.0, bars=0)
-    with pytest.raises(PackError, match="no place on the stems"):  # more times than bars: made for another layout
-        moved([0.5, 2.5, 4.5], 5.0, bars=2)
+    with pytest.raises(PackError, match="no place on the stems"):  # two times too many: made for another layout
+        moved([0.5, 2.5, 4.5, 6.5], 5.0, bars=2)
+    points, warnings = moved([0.5, 2.5, 4.5, 6.5], 3.0, bars=3)  # one too many, the end of the last bar, is left out
+    assert [p["bar"] for p in points] == [1, 2] and "one bar time more" in warnings[0]
+
+
+def test_a_list_longer_than_the_score():
+    points, warnings = moved([1.0, 3.0, 5.0], 0.0, bars=2)
+    assert points == [1.0, 3.0] and "one bar time more" in warnings[0]
+    points, warnings = moved([1.0, 3.0, 5.0, 7.0], 0.0, bars=2)  # left as it is, with a warning
+    assert points == [1.0, 3.0, 5.0, 7.0] and "a reader will ignore them all" in warnings[0]
 
 
 def test_bars_with_the_same_time_are_kept_in_order():
