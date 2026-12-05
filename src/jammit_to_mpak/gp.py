@@ -92,18 +92,45 @@ def read_gp(path: Path) -> GpFile:
     return GpFile(text(score, "Title"), text(score, "Artist"), audio, points)
 
 
-def straight_bars(path: Path) -> int:
-    """The number of bars of a `.gp` score that plays each of them once, in order: it has no repeats, alternate endings
-    or jumps. 0 for a score that does, or that cannot be read."""
+def played_bars(path: Path) -> list[tuple[int, int]]:
+    """The bars of a `.gp` score in the order they are played, with its repeats and alternate endings expanded (SPEC
+    section 9.1): (index in the file, pass through that bar from 0). Empty for a score that has jumps, such as a D.S.,
+    or a repeat that cannot be placed, or that cannot be read."""
     try:
         with zipfile.ZipFile(path) as zf:
             root = ElementTree.fromstring(zf.read("Content/score.gpif"))
-    except (OSError, KeyError, zipfile.BadZipFile, ElementTree.ParseError):
-        return 0
-    bars = root.findall("MasterBars/MasterBar")
-    if any(bar.find(tag) is not None for bar in bars for tag in ("Repeat", "AlternateEndings", "Directions")):
-        return 0
-    return len(bars)
+        marks = []  # of each bar: opens a repeat, the passes its closing asks for (None: it closes none), its endings
+        for bar in root.findall("MasterBars/MasterBar"):
+            if bar.find("Directions") is not None:
+                return []
+            repeat = bar.find("Repeat")
+            opens = repeat is not None and repeat.get("start") == "true"
+            count = int(repeat.get("count") or 0) if repeat is not None and repeat.get("end") == "true" else None
+            marks.append((opens, count, {int(n) for n in (bar.findtext("AlternateEndings") or "").split()}))
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):
+        return []
+    played: list[tuple[int, int]] = []
+    passes = [0] * len(marks)
+    start, turn, closed, i = 0, 1, False, 0  # `turn` is the pass through the repeat that starts at bar `start`
+    # `closed`: that repeat has had its last pass
+    while i < len(marks):
+        opens, count, endings = marks[i]
+        if opens and i != start:
+            start, turn, closed = i, 1, False
+        if closed and count is not None and not endings:
+            return []  # a second closing with no opening of its own
+        if closed and not endings:
+            turn = 1  # past the last of the endings that follow the repeat
+        if not endings or turn in endings:
+            played.append((i, passes[i]))
+            passes[i] += 1
+            if count is not None and turn < count:
+                turn, closed, i = turn + 1, False, start
+                continue
+        if count is not None and turn >= count:
+            closed = True
+        i += 1
+    return played
 
 
 @dataclass

@@ -11,7 +11,7 @@ import pytest
 
 from jammit_to_mpak.align import ANALYSIS_RATE, AlignError, Alignment, find_alignment
 from jammit_to_mpak.convert import Report
-from jammit_to_mpak.gp import straight_bars
+from jammit_to_mpak.gp import played_bars
 from jammit_to_mpak.gpmpak import PackError, _move_points
 from jammit_to_mpak import cli
 from jammit_to_mpak.cli import main
@@ -102,19 +102,33 @@ def test_find_alignment_follows_a_jump_in_the_delay(size):
         assert a.to_source(float(when(t))) == pytest.approx(t, abs=0.015)
 
 
-def test_bars_are_counted_only_for_a_score_without_repeats(tmp_path):
-    for inside, expected in (("", 1), ('<Repeat start="true" end="false" count="0"/>', 0),
-                             ("<AlternateEndings>1</AlternateEndings>", 0), ("<Directions/>", 0)):
-        path = tmp_path / "s.gp"
-        with zipfile.ZipFile(path, "w") as z:
-            z.writestr("Content/score.gpif", f"<GPIF><MasterBars><MasterBar>{inside}</MasterBar></MasterBars></GPIF>")
-        assert straight_bars(path) == expected
+def rep(start=False, end=0, endings=""):
+    mark = f'<Repeat start="{str(start).lower()}" end="{str(bool(end)).lower()}" count="{end}"/>' if start or end else ""
+    return mark + (f"<AlternateEndings>{endings}</AlternateEndings>" if endings else "")
+
+
+@pytest.mark.parametrize("bars, order", [
+    (["", ""], [0, 1]),
+    ([rep(end=3), ""], [0, 0, 0, 1]),
+    (["", rep(start=True), rep(end=2), ""], [0, 1, 2, 1, 2, 3]),
+    (["", rep(start=True), rep(end=2, endings="1"), rep(endings="2"), ""], [0, 1, 2, 1, 3, 4]),
+    ([rep(start=True), rep(end=3, endings="1 2"), rep(endings="3"), rep(start=True, end=2)], [0, 1, 0, 1, 0, 2, 3, 3]),
+    (["<Directions/>"], []),
+    ([rep(end=2), "", rep(end=2)], []),  # the second closing has no opening
+])
+def test_played_bars(tmp_path, bars, order):
+    path = tmp_path / "s.gp"
+    xml = "".join(f"<MasterBar>{inside}</MasterBar>" for inside in bars)
+    with zipfile.ZipFile(path, "w") as z:
+        z.writestr("Content/score.gpif", f"<GPIF><MasterBars>{xml}</MasterBars></GPIF>")
+    assert played_bars(path) == [(bar, order[:i].count(bar)) for i, bar in enumerate(order)]
 
 
 def moved(points, offset, bars=5):
     """`_move_points` for a reference that starts `offset` seconds before the stems."""
     report = Report()
-    out = _move_points({"points": points}, 0, Alignment(offset, 0.0, 0, 0, 1, 1, 1), "sync", report, bars)
+    played = bars if isinstance(bars, list) else [(i, 0) for i in range(bars)]
+    out = _move_points({"points": points}, 0, Alignment(offset, 0.0, 0, 0, 1, 1, 1), "sync", report, played)
     return out, report.warnings
 
 
@@ -127,7 +141,10 @@ def test_bars_before_the_audio_become_points_that_name_their_bar():
     assert "its first bar is cut short" in warnings[0]
     points, _ = moved([0.5, 5.0, 7.0], 5.0)  # a bar that starts with the audio needs no point part of the way through
     assert points == [{"timeMs": 0, "bar": 1}, {"timeMs": 2000, "bar": 2}]
-    with pytest.raises(PackError, match="no place on the stems"):  # a bar's number is not its place in playback order
+    points, _ = moved([0.5, 2.5, 4.5, 6.5], 3.0, bars=[(0, 0), (1, 0), (0, 1), (2, 0)])  # a repeated bar
+    assert points == [{"timeMs": 0, "bar": 1, "pos": 0.25}, {"timeMs": 1500, "bar": 0, "occurrence": 1},
+                      {"timeMs": 3500, "bar": 2}]
+    with pytest.raises(PackError, match="no place on the stems"):  # no playback order, as for a score with a D.S.
         moved([0.5, 2.5, 4.5], 5.0, bars=0)
     with pytest.raises(PackError, match="no place on the stems"):  # more times than bars: made for another layout
         moved([0.5, 2.5, 4.5], 5.0, bars=2)

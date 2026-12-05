@@ -20,7 +20,7 @@ from . import __version__
 from .align import ANALYSIS_RATE, Alignment, decode, find_alignment
 from .audio import AUDIO_FORMATS, convert_audio, duration_ms, render_mix
 from .convert import Report, _check_companions, beat_times_ms, build_scores, instrument_of, slug
-from .gp import MIME, GpError, read_gp, straight_bars, strip_audio
+from .gp import MIME, GpError, played_bars, read_gp, strip_audio
 from .jcf import Jcf, Track
 from .mpak_writer import MpakWriter, derived_pack_id, sha256_file
 from .sections import convert_sections
@@ -204,24 +204,31 @@ def _clock(seconds: float) -> str:
     return f"{s // 60}:{s % 60:02d}"
 
 
-def _as_bar_points(times: list[int], label: str, report: Report) -> list[dict]:
-    """Bar times that start before the audio, as points that name their bar, so that the early ones can be left out. The
+def _as_bar_points(times: list[int], played: list[tuple[int, int]], label: str, report: Report) -> list[dict]:
+    """Bar times that start before the audio, as points that name their bar, so that the early ones can be left out.
+    `played` names the bar of each time. The
     bar that is playing when the audio starts keeps a point there, part of the way through it."""
     first = next((i for i, t in enumerate(times) if t >= 0), len(times))
-    points = [{"timeMs": t, "bar": i} for i, t in enumerate(times) if t >= 0]
+
+    def point(i: int, ms: int, **more) -> dict:
+        bar, occurrence = played[i]
+        return {"timeMs": ms, "bar": bar, **({"occurrence": occurrence} if occurrence else {}), **more}
+
+    points = [point(i, t) for i, t in enumerate(times) if t >= 0]
     inside = first < len(times) and times[first] > 0
     if inside:
         before, after = times[first - 1], times[first]
-        points.insert(0, {"timeMs": 0, "bar": first - 1, "pos": round(-before / (after - before), 4)})
+        points.insert(0, point(first - 1, 0, pos=round(-before / (after - before), 4)))
     left_out = first - 1 if inside else first
     report.warnings.append(f"{label}: the song starts {-times[0] / 1000:.2f} s before Jammit's audio does; "
                            + (f"{left_out} bars before it are left out" if left_out else "its first bar is cut short"))
     return points
 
 
-def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report, bars: int = 0) -> list:
-    """The points of a sync file on the stems' timeline, in the form they came in. `bars` is the number of bars of a score
-    that plays each once, in order (`straight_bars`), so that bar times can be turned into points that name their bar."""
+def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Report,
+                 played: list[tuple[int, int]] | None = None) -> list:
+    """The points of a sync file on the stems' timeline, in the form they came in. `played` is the score's bars in the order
+    they are played (`played_bars`), so that bar times can be turned into points that name their bar."""
     def move(ms: float) -> int:
         return round(a.to_source((ms + offset_ms) / 1000) * 1000)
 
@@ -232,7 +239,7 @@ def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Re
         early = times[0] < -100
         # A list with more times than the score has bars is for another layout, and a reader ignores the whole of it
         # (SPEC section 9.1): its times must not be given bar numbers.
-        if early and not len(times) <= bars:
+        if early and len(times) > len(played or []):
             raise PackError(f"{label}: the song starts {-times[0] / 1000:.2f} s before Jammit's audio does, so its "
                             "first bar times have no place on the stems")
         if not early:
@@ -247,7 +254,7 @@ def _move_points(doc: dict, offset_ms: int, a: Alignment, label: str, report: Re
         if same:
             report.warnings.append(f"{label}: {same} bars have the same time as the bar before in the reference; "
                                    "they are set 1 ms apart")
-        return _as_bar_points(times, label, report) if early else [t / 1000 for t in times]
+        return _as_bar_points(times, played, label, report) if early else [t / 1000 for t in times]
     moved = [{**p, "timeMs": move(p["timeMs"])} for p in points]
     kept = [p for p in moved if p["timeMs"] >= 0]
     if len(kept) < len(moved):
@@ -265,7 +272,7 @@ def _stem_sync(ref: _Reference, a: Alignment, root: str, work: Path, report: Rep
         doc, offset = found
         file = next((path for name, path, _ in ref.files if name == score.get("path")), None)
         points = _move_points(doc, offset, a, f"sync for '{score['id']}'", report,
-                              bars=straight_bars(file) if file is not None else 0)
+                              played=played_bars(file) if file is not None else None)
         if not points:
             continue
         # videoId names the video that the times were made against, which is not what they are for now.

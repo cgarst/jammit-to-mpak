@@ -143,7 +143,8 @@ a different mix or master. A different performance or edit is refused. The run p
 how well they fit, and any stretch of the song that does not fit.
 
 When the reference has bars from before Jammit's audio starts, the bar times are written as points that name their bar,
-and the early bars are left out. This works only for a `.gp` score without repeats, alternate endings or jumps, and a list with no more times than it has bars;
+and the early bars are left out. This works only for a `.gp` score without jumps, such as a D.S., and a list with no more
+times than the score has played bars, counting its repeats and alternate endings;
 otherwise such a song is refused. Bars that the reference gives the same time are set 1 ms apart, with a warning.
 
 The stems are therefore on a different timeline from the reference's recordings, and have their own sync. The
