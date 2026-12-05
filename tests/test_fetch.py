@@ -163,14 +163,32 @@ def test_after_numeral(title, part):
     assert module._after_numeral(title) == part
 
 
+@pytest.mark.parametrize("others, taken", [
+    ([option("2", "A", "Song (verse)"), option("3", "Someone", "Song"), option("4", "A", "Song")], "4"),
+    ([option("2", "A", "Song (verse)"), option("3", "Someone", "Song")], None),
+    ([], None),
+])
+def test_a_title_with_a_note_gives_way_to_a_closer_one(api, tmp_path, others, taken):
+    noted = job("done", matched={"query": "q", "artist": "A", "title": "Song (Live, Budokan)"},
+                file="a.mpak", file_url="/api/job/file?id=1")
+    options = [option("1", "A", "Song (Live, Budokan)"), *others] if others else []
+    answers = [(200, noted), (409, {"matches": options})]
+    api.answers["/api/get"] = answers + ([(200, noted)] if taken else [])
+    api.answers["/api/job/file"] = [(200, b"data")]
+    fetch(api.address, None, "A", "Song", tmp_path, lambda line: None)
+    by_id = [parse_qs(urlsplit(path).query).get("song") for path in api.asked]
+    assert [song for song in by_id if song] == ([[taken]] if taken else [])
+
+
 @pytest.mark.parametrize("wanted, found, rank", [
-    ("Can't Look Back", "Can\u2019t Look Back", 2),
-    ("T.N.T.", "TNT", 2),
-    ("Rock & Roll", "Rock and Roll", 2),
+    ("Can't Look Back", "Can\u2019t Look Back", 3),
+    ("T.N.T.", "TNT", 3),
+    ("Rock & Roll", "Rock and Roll", 3),
     ("Song", "Song (Remastered)", 1),
-    ("Strange Déjà Vu", "Scene Two: II. Strange Déjà Vu", 1),
-    ("The Spirit Carries On", "Scene Eight: The Spirit Carries On", 1),
-    ("Through My Words_Fatal Tragedy", "Scene Three - Through My Words/Fatal Tragedy", 1),
+    ("Hollow Years", "Hollow Years (Live at Budokan 2004) (4-string bass)", 1),
+    ("Strange Déjà Vu", "Scene Two: II. Strange Déjà Vu", 2),
+    ("The Spirit Carries On", "Scene Eight: The Spirit Carries On", 2),
+    ("Through My Words_Fatal Tragedy", "Scene Three - Through My Words/Fatal Tragedy", 2),
     ("Fatal Tragedy", "Scene Three: II. Fatal Tragedy (4-string bass)", 1),
     ("Through My Words_Fatal Tragedy", "Scene Three: II. Fatal Tragedy", 0),
     ("The Spirit Carries On", "The Holiday Spirit Carries On", 0),

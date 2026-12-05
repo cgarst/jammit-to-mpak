@@ -1,8 +1,8 @@
 """Gets the file to align to from guitar-tab-sync-service (`--align-to-gtss`), which makes it as a job.
 
 A GET of `/api/get` starts the job, or finds the one already made for the song. It is first asked to take the first
-search result. When that is not a song of the wanted title, it is asked again without that, which lists its matches, and
-the closest one of the wanted title is asked for by its ID. A title numbered within a longer work, such as
+search result. When that is not a song of the wanted title, or its title adds a note in brackets, it is asked again
+without that, which lists its matches, and the closest one of the wanted title is asked for by its ID. A title numbered within a longer work, such as
 "A Mind Beside Itself II. Voices", that is not found whole is searched for again as what follows the number. The job's `status_url` is polled until
 its `status` is `done` or `failed`; a done job names its file in `file` and `file_url`.
 """
@@ -116,14 +116,14 @@ def _without_scene(title: str) -> str:
 
 
 def _title_rank(wanted: str, found: str) -> int:
-    """2 for the same title, 1 when they differ only by a scene number before it, or when only one of them adds a note
-    in brackets after it, such as "(Remastered)", else 0."""
+    """3 for the same title, 2 when they differ only by a scene number before it, 1 when only one of them adds notes in
+    brackets after it, such as "(Remastered)", else 0."""
     if name_key(wanted) == name_key(found):
-        return 2
+        return 3
     wanted, found = _without_scene(wanted), _without_scene(found)
     if name_key(wanted) == name_key(found):
-        return 1
-    note = r"\s*(\([^()]*\)|\[[^\[\]]*\])\s*$"
+        return 2
+    note = r"(\s*(\([^()]*\)|\[[^\[\]]*\]))+\s*$"
     bare_wanted, bare_found = re.sub(note, "", wanted), re.sub(note, "", found)
     if (bare_wanted == wanted) == (bare_found == found):  # neither has a note, or both have one and they differ
         return 0
@@ -189,13 +189,30 @@ def _search(base: str, auth: str, artist: str, title: str, same_artist: bool, sa
         if str((e.body or {}).get("error") if isinstance(e.body, dict) else "").startswith("No song matches"):
             raise _NoMatch(str(e)) from e
         raise
-    matched = job.get("matched") or {}
-    if not title.strip() or (_title_rank(title, _matched(job)[1]) and (not same_artist or _is_by(artist, matched))):
+    if not title.strip():
+        return url, job, None
+
+    def closeness(match: dict) -> tuple[bool, int]:
+        return _is_by(artist, match), _title_rank(title, str(match.get("title") or ""))
+
+    first = dict(zip(("artist", "title"), _matched(job)))
+    by_artist, rank = closeness(first) if first else (False, 0)
+    usable = rank > 0 and (by_artist or not same_artist)
+    if usable and rank > 1:
         return url, job, None
     found = " - ".join(filter(None, _matched(job))) or "a song it does not name"
     wanted = f"{artist} - {title}" if same_artist else title
-    say(f"the first result is {found}, not '{wanted}'; looking at the other matches")
-    chosen = _closest(search + auth, artist, title, same_artist, say)
+    # a note can name another performance, such as "(Live)", so a title without one is looked for
+    say(f"the first result is {found}, not {'just ' if usable else ''}'{wanted}'; looking at the other matches")
+    try:
+        chosen = _closest(search + auth, artist, title, same_artist, say)
+    except _NoMatch:
+        if not usable:
+            raise
+        chosen = None
+    if usable and (chosen is None or closeness(chosen) <= (by_artist, rank)):
+        say("no closer match; taking the first result")
+        return url, job, None
     url = base + _SONG.format(quote(str(chosen["song"]), safe="")) + auth
     say(f"asking {_shown(url)}")
     return url, _get_job(url), chosen
