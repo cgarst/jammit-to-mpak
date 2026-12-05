@@ -59,6 +59,24 @@ def test_unrelated_audio_is_refused():
         find_alignment(bursts(2, rate=ANALYSIS_RATE), bursts(3, rate=ANALYSIS_RATE))
 
 
+@pytest.mark.parametrize("size, at", [(-0.41, 160), (0.3, 40)])
+def test_find_alignment_follows_a_jump_near_an_end(size, at):
+    seconds = 200  # the jump leaves too little beyond it to follow the delay around it, and over 15% of the song
+    source = bursts(1, rate=ANALYSIS_RATE, seconds=seconds)
+
+    def when(t):
+        return OFFSET + t * 0.998 + np.where(t < at, 0.0, size)
+
+    times = np.arange(int(when(seconds) * ANALYSIS_RATE)) / ANALYSIS_RATE
+    played = np.where(times < when(at - 1e-9), (times - OFFSET) / 0.998, (times - OFFSET - size) / 0.998)
+    reference = np.interp(played, np.arange(len(source)) / ANALYSIS_RATE, source, left=0, right=0).astype(np.float32)
+    a = find_alignment(reference, source)
+    assert len(a.jumps) == 1 and a.windows >= 0.95 * a.total
+    assert a.jumps[0][0] == pytest.approx(at, abs=2) and a.jumps[0][1] == pytest.approx(size, abs=0.01)
+    for t in (10, at - 5, at + 5, 190):
+        assert a.to_source(float(when(t))) == pytest.approx(t, abs=0.015)
+
+
 @pytest.mark.parametrize("speed", [0.028, -0.004])
 def test_find_alignment_finds_a_large_speed_difference(speed):
     a = find_alignment(bursts(1, OFFSET, speed, ANALYSIS_RATE), bursts(1, rate=ANALYSIS_RATE))

@@ -325,7 +325,7 @@ def _align(jcf: Jcf, ref: _Reference, work: Path, report: Report) -> Alignment:
     a = find_alignment(reference, source)
     report.carried.append(f"alignment: the reference is {a.offset:+.3f} s from Jammit's audio at its start and runs "
                           f"{a.drift * 100:+.4f}% longer")
-    if a.knots is not None:
+    if a.speeds[0] != a.speeds[1]:  # not for two straight lines of one speed with a jump between them
         report.carried.append(f"alignment: the speed varies, from {a.speeds[0] * 100:+.2f}% to "
                               f"{a.speeds[1] * 100:+.2f}%, and is followed along the song")
     for at, size in a.jumps:

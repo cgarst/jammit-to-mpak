@@ -6,7 +6,9 @@ speed. It is often a few tenths of a percent and can be a few percent, so the se
 at the wrong one the two do not seem to be the same audio at all. Where no single speed fits the whole song, the delay
 between the two is followed along it instead, and `Alignment.knots` holds that curve. A curve changes slowly, so where
 one recording has a little more or less in it than the other (an edit), it is wrong for a stretch around that place;
-there it is replaced by the straight lines on both sides, with a sudden jump between them.
+there it is replaced by the straight lines on both sides, with a sudden jump between them. An edit near an end of the
+song leaves too little beyond it for that: where one speed holds on both sides, two straight lines with a jump between
+them are fitted instead.
 
 The two need not be the same mix, so the search compares onsets (where energy rises in each frequency band), which
 survive remixing and mastering, and not the waveforms.
@@ -47,6 +49,7 @@ _MARGINS_S = (10, 25)   # between that stretch and the sides, tried in turn: the
 _SHORT_S = 6            # the windows that the sides and the place of the jump are measured with
 _SIDE_RMS_S = 0.01      # a side that is further than this from a straight line is not one
 _LEAST_JUMP_S = 0.05
+_LEAST_SIDE = 4         # windows on each side of a jump between two straight lines
 
 
 class AlignError(RuntimeError):
@@ -208,8 +211,8 @@ def _result(rows: np.ndarray, residual: np.ndarray, **line) -> Alignment:
                      match=float(np.median(rows[fits, 2])) if fits.any() else 0.0, **line)
 
 
-def _straight(ref: np.ndarray, source: np.ndarray, speed: float, lag: float) -> Alignment | None:
-    """The best straight line near a start. `ref` is onsets, `source` audio."""
+def _straight(ref: np.ndarray, source: np.ndarray, speed: float, lag: float) -> tuple[Alignment, np.ndarray] | None:
+    """The best straight line near a start, and its windows on the source's timeline. `ref` is onsets, `source` audio."""
     rows = _window_lags(ref, onsets(_stretch(source, speed)), round(lag * _FRAMES_PER_S))
     if len(rows) < 4:
         return None
@@ -217,7 +220,10 @@ def _straight(ref: np.ndarray, source: np.ndarray, speed: float, lag: float) -> 
         offset, drift, _ = _fit_line(rows)
     except AlignError:
         return None
-    return _result(rows, rows[:, 1] - offset - drift * rows[:, 0], offset=offset, drift=speed * (1 + drift) - 1)
+    line = _result(rows, rows[:, 1] - offset - drift * rows[:, 0], offset=offset, drift=speed * (1 + drift) - 1)
+    rows[:, 1] -= offset + drift * rows[:, 0]  # from here on, how far each window is from the line
+    rows[:, 0] /= speed
+    return line, rows
 
 
 def _smooth_curve(at: np.ndarray, t: np.ndarray, value: np.ndarray, weight: np.ndarray) -> np.ndarray:
@@ -361,16 +367,7 @@ def _jump(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarr
     size = float(np.polyval(after, (low + high) / 2) - np.polyval(before, (low + high) / 2))
     if abs(size) < _LEAST_JUMP_S:
         return None
-    times = np.arange(low, high, 1.0)
-    match = np.zeros((2, len(times)))  # how well each line fits at each time
-    for i, line in enumerate((before, after)):
-        along = _through(line, low - _SIDE_S, high + _SIDE_S)
-        for k, t in enumerate(times):
-            found = _short_window(ref, source, along, t, _FIT_S)
-            match[i, k] = found[1] if found else 0.0
-    # the jump goes where the most is gained by following the first line up to it and the second from there
-    gain = np.concatenate([[0.0], np.cumsum(match[0] - match[1])])
-    at = low - 0.5 + float(gain.argmax())
+    at = _place(ref, source, before, after, low, high)
     half = max(abs(size), 0.05)  # a jump back takes this long at least, so that the times stay in order
     if not low < at - half < at + half < high:
         return None
@@ -381,6 +378,59 @@ def _jump(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarr
     new = (np.concatenate([source_knots[head], t, source_knots[tail]]),
            np.concatenate([reference_knots[head], value, reference_knots[tail]]))
     return (new, (float(at), size)) if np.all(np.diff(new[1]) > 0) else None
+
+
+def _place(ref: np.ndarray, source: np.ndarray, before: np.ndarray, after: np.ndarray, low: float,
+           high: float) -> float:
+    """The source time between `low` and `high` where following `before` up to it and `after` from there gains most.
+    Both are lines as `_side` returns them."""
+    times = np.arange(low, high, 1.0)
+    match = np.zeros((2, len(times)))  # how well each line fits at each time
+    for i, line in enumerate((before, after)):
+        along = _through(line, low - _SIDE_S, high + _SIDE_S)
+        for k, t in enumerate(times):
+            found = _short_window(ref, source, along, t, _FIT_S)
+            match[i, k] = found[1] if found else 0.0
+    gain = np.concatenate([[0.0], np.cumsum(match[0] - match[1])])
+    return low - 0.5 + float(gain.argmax())
+
+
+def _two_lines(ref: np.ndarray, source: np.ndarray, a: Alignment, rows: np.ndarray) -> Alignment | None:
+    """The straight line `a` with one sudden jump, where its windows (`rows`: time, distance from the line, correlation)
+    fall into two runs that each keep their own distance from it. `ref` is onsets, `source` audio."""
+    best = None  # (windows that fit, index of the first window after the jump, distance before, distance after)
+    for k in range(_LEAST_SIDE, len(rows) - _LEAST_SIDE + 1):
+        sides = rows[:k], rows[k:]
+        if any(np.median(side[:, 2]) < _MIN_MATCH for side in sides):
+            continue
+        first, then = (float(np.median(side[:, 1])) for side in sides)
+        fits = sum(int((np.abs(side[:, 1] - d) <= _FIT_S).sum()) for side, d in zip(sides, (first, then)))
+        if abs(then - first) >= _LEAST_JUMP_S and (best is None or fits > best[0]):
+            best = fits, k, first, then
+    if not best or best[0] < _LINE_ENOUGH * len(rows):
+        return None
+    _, k, first, then = best
+    length = len(source) / ANALYSIS_RATE
+    before, after = (np.array([a.drift, a.offset + d]) for d in (first, then))
+    # the windows that tell the two apart are as long as `_WINDOW_S`, so the jump can be that far from their centres
+    low, high = max(rows[k - 1, 0] - _WINDOW_S / 2, _SHORT_S), min(rows[k, 0] + _WINDOW_S / 2, length - _SHORT_S)
+    if low >= high:
+        return None
+    size = then - first
+    at = _place(ref, source, before, after, low, high)
+    half = max(abs(size), 0.05)  # as in `_jump`
+    if not 0 < at - half < at + half < length:
+        return None
+    t = np.array([-600.0, at - half, at + half, length + 600.0])
+    knots = t, t + np.concatenate([np.polyval(before, t[:2]), np.polyval(after, t[2:])])
+    if np.any(np.diff(knots[1]) <= 0):
+        return None
+    new, new_at = _measured(ref, source, knots)
+    if len(new) < 4:
+        return None
+    return _result(new, new[:, 1], offset=float(np.interp(0.0, *knots)), drift=a.drift, knots=knots,
+                   speeds=(a.drift, a.drift), unfit=_stretches(new_at, np.abs(new[:, 1]) > _FIT_S),
+                   jumps=((float(at), size),))
 
 
 def _measured(ref: np.ndarray, source: np.ndarray, knots: tuple[np.ndarray, np.ndarray]) -> tuple[np.ndarray, ...]:
@@ -459,12 +509,18 @@ def find_alignment(reference: np.ndarray, source: np.ndarray) -> Alignment:
         return a.windows >= share * counted(a) and a.match >= _MIN_MATCH
 
     found: list[Alignment] = []
+    lines = []
     for start in starts:
-        line = _straight(ref, source, *start)
-        if line:
-            found.append(line)
-            if good(line, _LINE_ENOUGH):
-                return line
+        straight = _straight(ref, source, *start)
+        if straight:
+            found.append(straight[0])
+            lines.append(straight)
+            if good(straight[0], _LINE_ENOUGH):
+                return straight[0]
+    for straight in lines:
+        jumped = _two_lines(ref, source, *straight)
+        if jumped and good(jumped, _LINE_ENOUGH):
+            return jumped
     for start in starts:
         curve = _curve(reference, source, ref, *start)
         if curve:
