@@ -2,7 +2,8 @@
 
 A GET of `/api/get` starts the job, or finds the one already made for the song. It is first asked to take the first
 search result. When that is not a song of the wanted title, it is asked again without that, which lists its matches, and
-the closest one of the wanted title is asked for by its ID. The job's `status_url` is polled until
+the closest one of the wanted title is asked for by its ID. A title numbered within a longer work, such as
+"A Mind Beside Itself II. Voices", that is not found whole is searched for again as what follows the number. The job's `status_url` is polled until
 its `status` is `done` or `failed`; a done job names its file in `file` and `file_url`.
 """
 from __future__ import annotations
@@ -30,6 +31,10 @@ _SUFFIXES = (".mpak", ".gp")
 class FetchError(Exception):
     body = None  # the service's JSON answer, when it refused with one
     code = None  # and its HTTP status
+
+
+class _NoMatch(FetchError):
+    """The search worked but found no song of the wanted title."""
 
 
 class _Unreachable(FetchError):
@@ -125,8 +130,19 @@ def _title_rank(wanted: str, found: str) -> int:
     return 1 if _key(bare_wanted) == _key(bare_found) else 0
 
 
+def _after_numeral(title: str) -> str | None:
+    """What follows the Roman numeral in a title numbered within a longer work: "Voices" for
+    "A Mind Beside Itself II. Voices". None for a title without one."""
+    found = re.search(r"(?:^|\s)[IVX]+\.\s+(\S.*)$", title.strip())  # capitals only: "vi." can end a word's sentence
+    return found.group(1) if found else None
+
+
 def _artist_key(artist: str) -> str:
     return _key(re.sub(r"^the\s+", "", artist.strip(), flags=re.I))
+
+
+def _is_by(artist: str, match: dict) -> bool:
+    return _artist_key(str(match.get("artist") or "")) == _artist_key(artist)
 
 
 def _matched(job: dict) -> tuple[str, str]:
@@ -138,8 +154,9 @@ def _matched(job: dict) -> tuple[str, str]:
     return (artist, title) if dash else ("", "")
 
 
-def _closest(url: str, artist: str, title: str, say) -> dict:
-    """The service's match for the search at `url` that has the wanted title, preferring the same artist."""
+def _closest(url: str, artist: str, title: str, same_artist: bool, say) -> dict:
+    """The service's match for the search at `url` that has the wanted title, preferring the same artist, or with
+    `same_artist` accepting no other."""
     try:
         _get_job(url)
     except FetchError as e:
@@ -150,13 +167,38 @@ def _closest(url: str, artist: str, title: str, say) -> dict:
         raise FetchError(f"{_shown(url)}: the service did not list its matches")
     for m in matches:
         say(f"  option: {m.get('artist')} - {m.get('title')}")
-    fits = [m for m in matches if _title_rank(title, str(m.get("title") or ""))]
+    fits = [m for m in matches if _title_rank(title, str(m.get("title") or ""))
+            and (not same_artist or _is_by(artist, m))]
     if not fits:
         listed = "; ".join(f"{m.get('artist')} - {m.get('title')}" for m in matches) or "none"
-        raise FetchError(f"no match is titled '{title}' (the service offered: {listed})")
+        by = f" by {artist}" if same_artist else ""
+        raise _NoMatch(f"no match is titled '{title}'{by} (the service offered: {listed})")
     # max keeps the service's order between equals
-    return max(fits, key=lambda m: (_artist_key(str(m.get("artist") or "")) == _artist_key(artist),
-                                    _title_rank(title, str(m.get("title") or ""))))
+    return max(fits, key=lambda m: (_is_by(artist, m), _title_rank(title, str(m.get("title") or ""))))
+
+
+def _search(base: str, auth: str, artist: str, title: str, same_artist: bool, say) -> tuple[str, dict, dict | None]:
+    """Searches for the song -> the address that asks for it, the job there, and the match that was picked from the list
+    (None when it is the first result). With `same_artist`, a song by another artist is not accepted."""
+    search = base + _SEARCH.format(quote(" ".join(f"{artist} {title}".split()), safe=""))
+    url = search + "&first=1" + auth
+    say(f"asking {_shown(url)}")
+    try:
+        job = _get_job(url)
+    except FetchError as e:
+        if str((e.body or {}).get("error") if isinstance(e.body, dict) else "").startswith("No song matches"):
+            raise _NoMatch(str(e)) from e
+        raise
+    matched = job.get("matched") or {}
+    if not title.strip() or (_title_rank(title, _matched(job)[1]) and (not same_artist or _is_by(artist, matched))):
+        return url, job, None
+    found = " - ".join(filter(None, _matched(job))) or "a song it does not name"
+    wanted = f"{artist} - {title}" if same_artist else title
+    say(f"the first result is {found}, not '{wanted}'; looking at the other matches")
+    chosen = _closest(search + auth, artist, title, same_artist, say)
+    url = base + _SONG.format(quote(str(chosen["song"]), safe="")) + auth
+    say(f"asking {_shown(url)}")
+    return url, _get_job(url), chosen
 
 
 def _describe(job: dict) -> str:
@@ -214,18 +256,15 @@ def fetch(address: str, token: str | None, artist: str, title: str, folder: Path
     title is not accepted; without a `title` to check, the first search result is."""
     base = server_url(address)
     auth = "&" + urlencode({"token": token}) if token else ""
-    search = base + _SEARCH.format(quote(" ".join(f"{artist} {title}".split()), safe=""))
-    url = search + "&first=1" + auth
-    say(f"asking {_shown(url)}")
-    job = _get_job(url)
-    chosen = None
-    if title.strip() and not _title_rank(title, _matched(job)[1]):
-        found = " - ".join(filter(None, _matched(job))) or "a song it does not name"
-        say(f"the first result is {found}, not '{title}'; looking at the other matches")
-        chosen = _closest(search + auth, artist, title, say)
-        url = base + _SONG.format(quote(str(chosen["song"]), safe="")) + auth
-        say(f"asking {_shown(url)}")
-        job = _get_job(url)
+    try:
+        url, job, chosen = _search(base, auth, artist, title, False, say)
+    except _NoMatch as e:
+        part = _after_numeral(title)
+        if not part:
+            raise
+        say(f"{e}; searching for '{part}'")
+        # the part alone can be a common title, so only the same artist's song is accepted
+        url, job, chosen = _search(base, auth, artist, part, bool(artist.strip()), say)
     if job.get("purged"):  # done once, but the service has deleted the files since
         say("the files of this song's job were deleted; running it again")
         job = _get_job(url + "&force=1")

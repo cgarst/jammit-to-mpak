@@ -123,6 +123,46 @@ def test_no_match_of_the_title_is_an_error(api, tmp_path):
     assert len(api.asked) == 2
 
 
+@pytest.mark.parametrize("first_answer", [
+    (202, job("queued", matched={"query": "q", "artist": "Dream Theater", "title": "A Mind Beside Itself"})),
+    (400, {"error": 'No song matches "q".'}),
+])
+def test_a_numbered_title_is_searched_for_by_the_part_after_the_number(api, tmp_path, first_answer):
+    other = job("queued", matched={"query": "q", "artist": "Someone", "title": "Voices"})
+    options = [option("1", "Someone", "Voices"), option("2", "Dream Theater", "Voices")]
+    done = job("done", file="a.mpak", file_url="/api/job/file?id=2")
+    del done["matched"]
+    full = [first_answer] if first_answer[0] == 400 else [first_answer, (409, {"matches": []})]
+    api.answers["/api/get"] = [*full, (202, other), (409, {"matches": options}), (200, done)]
+    api.answers["/api/job/file"] = [(200, b"data")]
+    lines = []
+    fetch(api.address, None, "Dream Theater", "A Mind Beside Itself II. Voices", tmp_path, lines.append)
+    asked = [parse_qs(urlsplit(path).query) for path in api.asked]
+    assert asked[len(full)]["q"] == ["Dream Theater Voices"]
+    assert asked[len(full) + 2]["song"] == ["2"]
+    assert "gtss matched: Dream Theater - Voices" in lines
+
+
+def test_a_refused_search_is_not_tried_again(api, tmp_path):
+    api.answers["/api/get"] = [(400, {"error": "Search failed: Forbidden"})]
+    with pytest.raises(FetchError, match="Forbidden"):
+        fetch(api.address, None, "A", "Work II. Part", tmp_path, lambda line: None)
+    assert len(api.asked) == 1
+
+
+@pytest.mark.parametrize("title, part", [
+    ("A Mind Beside Itself II. Voices", "Voices"),
+    ("A Mind Beside Itself III. The Silent Man", "The Silent Man"),
+    ("II. Voices", "Voices"),
+    ("Voices", None),
+    ("Henry VIII", None),
+    ("T.N.T.", None),
+    ("Part II.", None),
+])
+def test_after_numeral(title, part):
+    assert module._after_numeral(title) == part
+
+
 @pytest.mark.parametrize("wanted, found, rank", [
     ("Can't Look Back", "Can\u2019t Look Back", 2),
     ("T.N.T.", "TNT", 2),
