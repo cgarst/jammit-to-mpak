@@ -123,7 +123,7 @@ jcf2mpak Another_Day_*.jcf.zip --align-to "Another Day.gp" -o out.mpak      # a 
 ```
 
 Needs the zip of every part of the song, as `--stem` does; the other parts are looked up beside the zips given. The
-default output is `<artist> - <title> (aligned stems).mpak`.
+default output is `<artist> - <title> (jammit stems).mpak`.
 
 The output holds:
 
@@ -179,6 +179,9 @@ adds a note in brackets, such as `Hollow Years (Live, Budokan)`, also makes the 
 the service offers one, and the first match if not. (The job for a rejected first match is left running on the service.)
 A title numbered within a longer work, such as `A Mind Beside Itself II. Voices`, that is not found whole is searched
 for again as what follows the Roman numeral (`Voices`), and then only a song by the same artist is taken.
+When the audio of the song it takes does not match Jammit's, the tool tries the artist's other versions of the title in
+the service's matches, such as `Anybody Listening? V2` or one with a note in brackets, and uses the first that aligns,
+with a warning that names it. Each one is another job for the service.
 It aligns to the song's full band pack. Everything under [`--align-to`](#adding-the-stems-to-a-guitar-pro-pack---align-to) applies, with
 that pack as the reference.
 
@@ -195,7 +198,7 @@ Given one folder of songs, it does every song in it, one job at a time, and `-o`
 jcf2mpak ~/Jammit/songs --align-to-gtss 127.0.0.1:47810 -o ~/mpaks
 ```
 
-- A song whose `(aligned stems).mpak` already exists is skipped without asking the service; `--overwrite` does it again.
+- A song whose `(jammit stems).mpak` already exists is skipped without asking the service; `--overwrite` does it again.
 - A song that lacks the zip of some part gets the guitar part's own pack, with its Band track and without alignment, as
   with `--stem`. Without a guitar zip it is skipped.
 - A song that fails (no match, a job that fails, audio that cannot be aligned) is reported and the run goes on. The

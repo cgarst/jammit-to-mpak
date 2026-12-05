@@ -180,6 +180,39 @@ def test_a_title_with_a_note_gives_way_to_a_closer_one(api, tmp_path, others, ta
     assert [song for song in by_id if song] == ([[taken]] if taken else [])
 
 
+def test_other_versions_of_a_song(api):
+    options = [option("1", "A", "Song?"), option("2", "A", "Song? V2"), option("3", "A", "Song v3 (Live)"),
+               option("4", "Someone", "Song"), option("5", "A", "Another Song"), option("6", "A", "Song (ver. 2)"),
+               option("7", "A", "Song")]
+    api.answers["/api/get"] = [(409, {"matches": options})]
+    found = module.other_versions(api.address, None, "A", "Song?", {"1"})
+    assert [m["song"] for m in found] == ["7", "6", "2", "3"]
+    assert "first" not in api.asked[0]
+
+
+@pytest.mark.parametrize("title, bare", [
+    ("Anybody Listening? V2", "Anybody Listening?"),
+    ("Anybody Listening v2", "Anybody Listening"),
+    ("Song (ver. 3)", "Song"),
+    ("Song - Version 2", "Song"),
+    ("Rev 22", "Rev 22"),
+    ("V2", "V2"),
+])
+def test_without_version(title, bare):
+    assert module._without_version(title) == bare
+
+
+def test_a_version_is_asked_for_by_its_id(api, tmp_path):
+    done = job("done", song="9", file="a.mpak", file_url="/api/job/file?id=9")
+    del done["matched"]
+    api.answers["/api/get"] = [(200, done)]
+    api.answers["/api/job/file"] = [(200, b"data")]
+    used, lines = set(), []
+    fetch(api.address, None, "A", "Song", tmp_path, lines.append, match=option("9", "A", "Song V2"), used=used)
+    assert parse_qs(urlsplit(api.asked[0]).query)["song"] == ["9"] and used == {"9"}
+    assert "gtss matched: A - Song V2" in lines
+
+
 @pytest.mark.parametrize("wanted, found, rank", [
     ("Can't Look Back", "Can\u2019t Look Back", 3),
     ("T.N.T.", "TNT", 3),

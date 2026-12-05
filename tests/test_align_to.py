@@ -5,6 +5,7 @@ import json
 import shutil
 import wave
 import zipfile
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -308,7 +309,7 @@ def test_gtss_does_every_song_of_a_folder(song, tmp_path, monkeypatch, capsys):
     zip_dir(_set_artist_title(partial, "Lone Band", "Guitar Only"), songs / "c_guitar.jcf.zip")
     asked = []
 
-    def fake_fetch(address, token, artist, title, folder):
+    def fake_fetch(address, token, artist, title, folder, **more):
         search = f"{artist} {title}"
         asked.append(search)
         if "No Match" in search:
@@ -320,9 +321,42 @@ def test_gtss_does_every_song_of_a_folder(song, tmp_path, monkeypatch, capsys):
     args = [str(songs), "--align-to-gtss", "127.0.0.1:1", "-o", str(out)]
     assert main(args) == 1  # one song fails, and the others are still done
     written = sorted(f.name for f in out.iterdir())
-    assert written == ["Lone Band - Guitar Only.mpak", "Test Artist - Test Song (aligned stems).mpak"]
+    assert written == ["Lone Band - Guitar Only.mpak", "Test Artist - Test Song (jammit stems).mpak"]
     assert "2 converted, 0 skipped, 1 failed\n  failed: b_guitar.jcf.zip" in capsys.readouterr().out
     asked.clear()
     assert main(args) == 1
     assert asked == ["Unknown Band No Match"]  # what exists is not asked for again
     assert "0 converted, 2 skipped, 1 failed" in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("matching", ["3", None])
+def test_other_versions_are_tried_when_the_audio_does_not_match(monkeypatch, tmp_path, capsys, matching):
+    others = [{"song": n, "artist": "A", "title": f"Song V{n}"} for n in ("2", "3", "4")]
+    fetched, built = [], []
+
+    def fake_fetch(address, token, artist, title, folder, match=None, used=None):
+        song = match["song"] if match else "1"
+        used.add(song)
+        fetched.append(song)
+        if song == "2":
+            raise FetchError("the job failed")
+        return folder / song
+
+    def build_with(reference):
+        built.append(reference.name)
+        if reference.name != matching:
+            raise AlignError("the audio does not match")
+        return Report()
+
+    monkeypatch.setattr(cli, "fetch", fake_fetch)
+    monkeypatch.setattr(cli, "other_versions", lambda *a: others)
+    args = SimpleNamespace(align_to_gtss="x", gtss_token=None)
+    if matching:
+        report = cli._build_from_gtss(args, "A", "Song", tmp_path, build_with)
+        assert fetched == ["1", "2", "3"] and built == ["1", "3"]
+        assert "aligned to another version, 'A - Song V3'" in report.warnings[0]
+    else:
+        with pytest.raises(AlignError, match="tried 3 other versions"):
+            cli._build_from_gtss(args, "A", "Song", tmp_path, build_with)
+        assert built == ["1", "3", "4"]
+    assert "not this one: the job failed" in capsys.readouterr().out

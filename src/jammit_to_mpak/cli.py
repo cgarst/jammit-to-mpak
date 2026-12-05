@@ -10,7 +10,7 @@ from .align import AlignError
 from .audio import AUDIO_FORMATS, AudioError
 from .catalog import ALL_PARTS, expected_parts
 from .convert import INSTRUMENTS, Report, convert
-from .fetch import FetchError, fetch, name_key, server_url
+from .fetch import FetchError, fetch, name_key, other_versions, server_url
 from .gpmpak import PackError, build
 from .jcf import JcfError, load, peek_info
 from .nowline import NowlineError
@@ -92,6 +92,40 @@ def _print_report(report: Report) -> None:
                 print(f"  {line}")
 
 
+def _build_from_gtss(args, artist: str, title: str, folder: Path, build_with) -> Report:
+    """`build_with` the file that guitar-tab-sync-service makes for the song. When its audio does not match Jammit's, the
+    service's other versions of the song are tried in turn, and the first that matches is used."""
+    used: set[str] = set()
+    try:
+        return build_with(fetch(args.align_to_gtss, args.gtss_token, artist, title, folder, used=used))
+    except AlignError as e:
+        first = e
+    print(f"{first}\nlooking for another version of the song")
+    try:
+        others = other_versions(args.align_to_gtss, args.gtss_token, artist, title, used)
+    except FetchError as e:
+        print(f"  the other versions cannot be listed: {e}")
+        raise first
+    tried = 0
+    for i, match in enumerate(others):
+        if str(match["song"]) in used:
+            continue
+        name = f"{match.get('artist')} - {match.get('title')}"
+        print(f"trying another version: {name} (song {match['song']})")
+        own = folder / str(i)  # two versions can have files of one name
+        own.mkdir()
+        tried += 1
+        try:
+            report = build_with(fetch(args.align_to_gtss, args.gtss_token, artist, title, own, match=match, used=used))
+        except (AlignError, AudioError, FetchError, PackError, ValueError, OSError) as e:
+            print(f"  not this one: {e}")
+            continue
+        report.warnings.append(f"aligned to another version, '{name}' (song {match['song']}), as the audio of the first "
+                               "did not match: its notation may differ")
+        return report
+    raise AlignError(f"{first} (tried {tried} other version{'' if tried == 1 else 's'} of the song)")
+
+
 def _align_song(parts: dict[str, Path], output: Path | None, outdir: Path, args, skip_existing: bool = False) -> int:
     """One song from the zips of all its parts, aligned. Same return codes as `_convert_one`."""
     flag = "--align-to-gtss" if args.align_to_gtss else "--align-to"
@@ -103,18 +137,20 @@ def _align_song(parts: dict[str, Path], output: Path | None, outdir: Path, args,
         missing = [p for p in expected if p not in parts]
         if missing:
             raise PackError(f"{flag} needs the zip of every part; missing {', '.join(missing)}")
-        name = f"{artist or 'Unknown'} - {title or 'Untitled'} (aligned stems).mpak"
+        name = f"{artist or 'Unknown'} - {title or 'Untitled'} (jammit stems).mpak"
         out = output or outdir / re.sub(r'[\\/:*?"<>|]+', "_", name)
         if skip_existing and out.exists():
             print(f"skipped {out} (already exists)")
             return SKIPPED
         companions = [load(parts[p]) for p in expected if p != primary_part]
         with tempfile.TemporaryDirectory(prefix="jcf2mpak-api-") as tmp:
-            reference = (fetch(args.align_to_gtss, args.gtss_token, artist, title, Path(tmp))
-                         if args.align_to_gtss else Path(args.align_to))
-            report = build(primary, companions, reference, out,
-                           audio_format=args.format, recording=args.recording, keep_reference=args.keep_reference,
-                           systems_per_page=args.systems_per_page, quality=args.quality)
+            def build_with(reference: Path) -> Report:
+                return build(primary, companions, reference, out,
+                             audio_format=args.format, recording=args.recording, keep_reference=args.keep_reference,
+                             systems_per_page=args.systems_per_page, quality=args.quality)
+
+            report = (_build_from_gtss(args, artist, title, Path(tmp), build_with)
+                      if args.align_to_gtss else build_with(Path(args.align_to)))
     except (JcfError, NowlineError, AudioError, AlignError, PackError, FetchError, ValueError, OSError) as e:
         print(f"error: {e}", file=sys.stderr)
         return 1
