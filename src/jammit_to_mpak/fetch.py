@@ -105,10 +105,19 @@ def _key(text: str) -> str:
     return re.sub(r"[\W_]+", "", plain) or "".join(text.split())
 
 
+def _without_scene(title: str) -> str:
+    """A title without the scene it is numbered as on a concept album, such as "Scene Two: II. " or "Scene Three - "."""
+    return re.sub(r"^\s*scene\s+\w+\s*[:\-–—]\s*([ivx]+\.\s+)?(?=\S)", "", title, flags=re.I)
+
+
 def _title_rank(wanted: str, found: str) -> int:
-    """2 for the same title, 1 when only one of them adds a note in brackets, such as "(Remastered)", else 0."""
+    """2 for the same title, 1 when they differ only by a scene number before it, or when only one of them adds a note
+    in brackets after it, such as "(Remastered)", else 0."""
     if _key(wanted) == _key(found):
         return 2
+    wanted, found = _without_scene(wanted), _without_scene(found)
+    if _key(wanted) == _key(found):
+        return 1
     note = r"\s*(\([^()]*\)|\[[^\[\]]*\])\s*$"
     bare_wanted, bare_found = re.sub(note, "", wanted), re.sub(note, "", found)
     if (bare_wanted == wanted) == (bare_found == found):  # neither has a note, or both have one and they differ

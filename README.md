@@ -162,8 +162,8 @@ jcf2mpak Another_Day_guitar.jcf.zip --align-to-gtss 127.0.0.1:47810 --gtss-token
 ```
 
 The tool searches the service for the song's artist and title from `info.plist` and takes the first match if it has
-that title. If it does not, the tool looks through the service's other matches for one that does, preferring the same
-artist, and the song fails when none has it. (The job for the rejected first match is left running on the service.)
+that title (a scene number before it, such as `Scene Two: II.`, is ignored). If it does not, the tool looks through the
+service's other matches for one that does, preferring the same artist, and the song fails when none has it. (The job for the rejected first match is left running on the service.)
 It aligns to the song's full band pack. Everything under [`--align-to`](#adding-the-stems-to-a-guitar-pro-pack---align-to) applies, with
 that pack as the reference.
 
