@@ -133,6 +133,20 @@ def played_bars(path: Path) -> list[tuple[int, int]]:
     return played
 
 
+def played_beats(path: Path) -> list[int]:
+    """The number of beats of each bar of a `.gp` score, in the order of `played_bars`. A compound time counts its
+    dotted beats: 2 for 6/8."""
+    try:
+        with zipfile.ZipFile(path) as zf:
+            root = ElementTree.fromstring(zf.read("Content/score.gpif"))
+        signatures = [tuple(int(x) for x in (bar.findtext("Time") or "4/4").split("/"))
+                      for bar in root.findall("MasterBars/MasterBar")]
+    except (OSError, KeyError, ValueError, zipfile.BadZipFile, ElementTree.ParseError):
+        return []
+    counts = [n // 3 if d >= 8 and n > 3 and n % 3 == 0 else n for n, d in signatures]
+    return [counts[bar] for bar, _ in played_bars(path)]
+
+
 @dataclass
 class Stripped:
     audio: str      # the name of the audio file taken out of the .gp zip

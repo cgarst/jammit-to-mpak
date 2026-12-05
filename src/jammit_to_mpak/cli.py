@@ -9,10 +9,12 @@ from pathlib import Path
 from .align import AlignError
 from .audio import AUDIO_FORMATS, AudioError
 from .catalog import ALL_PARTS, expected_parts
+from .combine import combine, missing_titles
 from .convert import INSTRUMENTS, Report, convert
 from .fetch import FetchError, fetch, name_key, other_versions, server_url
 from .gpmpak import PackError, build
 from .jcf import JcfError, load, peek_info
+from .join import base_title
 from .nowline import NowlineError
 from .runlog import logged
 
@@ -178,6 +180,13 @@ def _main_align(args, sources: list[Path]) -> int:
         songs = _chosen(_song_groups(given), args.filter)
         if args.filter and not songs:
             raise PackError(f"no song's file name holds '{args.filter}'")
+        if args.combine:
+            wanted = {_long_song(key) for key in songs}
+            if len(wanted) != 1 or any(not peek_info(p) for p in given):
+                raise PackError("--combine needs the zips or folders of the parts of exactly one Jammit song")
+            siblings = [p for g in {p.parent for p in given} for p in _find_inputs(g)]
+            found = _song_groups(given + [p for p in siblings if p not in given])
+            return _combine_song([parts for key, parts in found.items() if _long_song(key) in wanted], args)
         # a folder of one song with -o naming a .mpak is that song, written to that file
         one_file = len(songs) == 1 and str(args.output or "").lower().endswith(".mpak")
         if args.align_to_gtss and folder and songs and not one_file:
@@ -191,6 +200,54 @@ def _main_align(args, sources: list[Path]) -> int:
         print(f"error: {e}", file=sys.stderr)
         return 1
     return _align_song(parts, Path(args.output) if args.output else None, Path("."), args)
+
+
+def _long_song(key: tuple[str, str]) -> tuple[str, str]:
+    """The artist and title of a song's key, without the part that the title names."""
+    return key[0], base_title(key[1])
+
+
+def _combine_song(songs: list[dict[str, Path]], args) -> int:
+    """One long song from the zips of all its parts, aligned to the file of the whole song. `songs` holds the zips of each part,
+    by instrument."""
+    flag = "--align-to-gtss" if args.align_to_gtss else "--align-to"
+    try:
+        loaded, missing, notes = [], [], []
+        for parts in songs:
+            primary_part = next(p for p in ALL_PARTS if p in parts)
+            primary = load(parts[primary_part])
+            expected = expected_parts(str(primary.info.get("artist", "")), str(primary.info.get("title", "")))
+            lacking = [f"{p} of {primary.info.get('title')}" for p in expected if p not in parts]
+            if args.allow_missing:
+                notes += [f"no zip for the {what}: its sound is in the stem 'Other' there" for what in lacking]
+            else:
+                missing += lacking
+            loaded.append([primary, *(load(parts[p]) for p in expected if p != primary_part and p in parts)])
+        artist, title = str(loaded[0][0].info.get("artist", "")), base_title(str(loaded[0][0].info.get("title", "")))
+        missing += missing_titles(artist, title, [str(f[0].info.get("title", "")) for f in loaded])
+        if missing:
+            raise PackError(f"--combine needs the zip of every part; missing {'; '.join(missing)}. With "
+                            "--allow-missing, a part that lacks an instrument is taken without it")
+        if len(loaded) < 2:
+            raise PackError(f"--combine is for a song in several parts, and only one part of '{title}' is here: use "
+                            f"{flag} without it")
+        name = f"{artist or 'Unknown'} - {title or 'Untitled'} (jammit stems).mpak"
+        out = Path(args.output) if args.output else Path(re.sub(r'[\\/:*?"<>|]+', "_", name))
+        with tempfile.TemporaryDirectory(prefix="jcf2mpak-api-") as tmp:
+            def build_with(reference: Path) -> Report:
+                return combine(loaded, title, reference, out, audio_format=args.format, recording=args.recording,
+                               keep_reference=args.keep_reference, systems_per_page=args.systems_per_page,
+                               quality=args.quality)
+
+            report = (_build_from_gtss(args, artist, title, Path(tmp), build_with)
+                      if args.align_to_gtss else build_with(Path(args.align_to)))
+    except (JcfError, NowlineError, AudioError, AlignError, PackError, FetchError, ValueError, OSError) as e:
+        print(f"error: {e}", file=sys.stderr)
+        return 1
+    report.warnings[:0] = notes
+    print(f"wrote {out}")
+    _print_report(report)
+    return 0
 
 
 def _each_song(args, groups: dict[tuple[str, str], dict[str, Path]], full_song) -> int:
@@ -282,6 +339,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--align-to-gtss", metavar="HOST:PORT", help="as --align-to, but the file is the full band pack that guitar-tab-sync-service at this address makes for the song's artist and title; its job is waited for")
     ap.add_argument("--gtss-token", metavar="TOKEN", help="with --align-to-gtss, optional: the access token, for a service that requires one")
     ap.add_argument("--recording", metavar="ID", help="with an .mpak to align to: the full mix recording to align to (default: its first original recording)")
+    ap.add_argument("--allow-missing", action="store_true", help="with --combine: go on when a part lacks the zip of an instrument. Its sound stays in the stem 'Other' there")
+    ap.add_argument("--combine", action="store_true", help="with --align-to or --align-to-gtss, for a song that Jammit sells in parts, such as '(Pt. I)': the file is of the whole song, and the stems of every part are put one after another on their own timeline, with its sync points moved onto them. Needs the zip of every instrument of every part (see --allow-missing)")
     ap.add_argument("--keep-reference", action="store_true", help="with --align-to or --align-to-gtss: keep the reference's recordings, and the audio and sync points embedded in a .gp score (default: they are removed, so the stems are the only audio)")
     ap.add_argument("--log", metavar="FILE", default="jcf2mpak.log", help="file that everything printed is also appended to; it is kept until you delete it (default: jcf2mpak.log in the current directory)")
     ap.add_argument("--error-log", metavar="FILE", default="jcf2mpak.errors.log", help="file that errors and tracebacks alone are also appended to; it is kept until you delete it (default: jcf2mpak.errors.log in the current directory)")
@@ -291,10 +350,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.gtss_token is not None and args.align_to_gtss is None:
         ap.error("--gtss-token needs --align-to-gtss")
     if args.align_to is None and args.align_to_gtss is None:
+        if args.combine:
+            ap.error("--combine needs --align-to or --align-to-gtss")
         if args.recording or args.keep_reference:
             ap.error("--recording and --keep-reference need --align-to or --align-to-gtss")
         if len(args.input) > 1:
             ap.error("one input only, except with --align-to or --align-to-gtss")
+    if args.allow_missing and not args.combine:
+        ap.error("--allow-missing needs --combine")
     with logged(Path(args.log), Path(args.error_log)):
         return _run(args)
 

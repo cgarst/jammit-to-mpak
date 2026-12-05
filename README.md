@@ -209,6 +209,44 @@ jcf2mpak ~/Jammit/songs --align-to-gtss 127.0.0.1:47810 -o ~/mpaks
 - The tool prints the artist and song it was matched to (`gtss matched:`) and the song's page at the tab source. Check
   them: a different song or performance is refused at alignment.
 
+## A song in several parts, with one file of the whole song (`--combine`)
+
+Jammit sells some long songs in parts, such as `A Change of Seasons (Pt. I)` to `(Pt. VI,VII)`. `--combine` puts all of
+them into one pack, aligned to one file of the whole song:
+
+```
+jcf2mpak *Change_of_Seasons*.zip --combine --align-to-gtss 127.0.0.1:47810 --gtss-token <token>
+jcf2mpak X_Pt_I_guitar.jcf.zip --combine --align-to "X.mpak"    # the other zips are looked up beside it
+```
+
+It needs the zip of every instrument of every part that the catalog lists. With `--allow-missing`, a part that lacks an
+instrument's zip is taken without it: that instrument's sound stays in the stem `Other` there, and the run says so. A
+whole part cannot be missing. With `--align-to-gtss`, the service is asked
+for the title without `(Pt. ...)`. The default output is `<artist> - <title> (jammit stems).mpak`.
+
+Everything under [`--align-to`](#adding-the-stems-to-a-guitar-pro-pack---align-to) applies: Jammit's audio is not
+resampled or changed in level, only sync points move, and the reference's recordings are removed unless
+`--keep-reference` is given. On top of that:
+
+| | Contents |
+|---|---|
+| Stems | one for each of Jammit's tracks, the parts' audio on one timeline. A track that a part lacks is silent there. `Guitar` in one part goes into `Guitar 1` where other parts number their guitars |
+| Scores | the Guitar Pro score, then Jammit's notation, one PDF for each track with the pages of the parts in order |
+| Beats, sections, cursor, tones | Jammit's |
+
+- Each part's full mix is aligned to the reference, and that sets where the part starts: the first at 0, and each next
+  one so that it and the part before agree on the moment of the song where they change over. Where they overlap their
+  audio is added together (Jammit fades one out and the other in), and the beats, cursor and tones change over at one
+  time, which the run prints.
+- A part whose audio cannot be aligned as a whole, because the delay changes too fast or jumps by seconds, is aligned
+  **bar by bar** instead, between its neighbours: each bar of the Guitar Pro score is matched to a downbeat of Jammit's
+  by its number of beats, the audio around it, and a delay that changes little from bar to bar or jumps once. The score's
+  sync then lands on Jammit's downbeats. The run warns for such a part: check its cursor by ear. This needs at least one
+  part that aligns the usual way, part numbers in the titles, and bar times in the reference's sync.
+- A part that cannot be aligned either way fails the song.
+
+[`mpak-join`](#joining-the-parts-of-a-long-song-mpak-join) instead glues finished packs end to end, with no reference.
+
 ## How the cursor data works
 
 `nowline.nodes` holds, for each notation track, one record for each beat of `beats.plist`: a packed

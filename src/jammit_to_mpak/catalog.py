@@ -24,6 +24,11 @@ def _norm(s: str) -> str:
     return " ".join(s.split()).lower()
 
 
+def titles_by(artist: str) -> list[str]:
+    """The catalog's song titles by `artist`, in lower case."""
+    return [title for name, title in _load_catalog() if name == _norm(artist)]
+
+
 def expected_parts(artist: str, title: str) -> list[str]:
     """The parts released for `(artist, title)` in the Jammit catalog, or all 5 parts when unlisted."""
     return list(_load_catalog().get((_norm(artist), _norm(title)), ALL_PARTS))
