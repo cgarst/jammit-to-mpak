@@ -10,7 +10,7 @@ from .align import AlignError
 from .audio import AUDIO_FORMATS, AudioError
 from .catalog import ALL_PARTS, expected_parts
 from .convert import INSTRUMENTS, Report, convert
-from .fetch import FetchError, fetch, server_url
+from .fetch import FetchError, fetch, name_key, server_url
 from .gpmpak import PackError, build
 from .jcf import JcfError, load, peek_info
 from .nowline import NowlineError
@@ -22,6 +22,11 @@ def _find_inputs(folder: Path) -> list[Path]:
     found = {p for p in folder.rglob("*") if p.is_file() and p.name.lower().endswith(".zip")}
     found |= {p for p in folder.rglob("*.jcf") if p.is_dir()}
     return sorted(found)
+
+
+def _named(path: Path, text: str | None) -> bool:
+    """Whether the file name holds `text`, without regard to case, accents, spaces or punctuation."""
+    return not text or name_key(text) in name_key(path.name)
 
 
 SKIPPED = 2
@@ -42,6 +47,11 @@ def _song_groups(inputs: list[Path]) -> dict[tuple[str, str], dict[str, Path]]:
             continue
         groups.setdefault(_song_key(info), {}).setdefault(part, item)
     return groups
+
+
+def _chosen(groups: dict[tuple[str, str], dict[str, Path]], text: str | None) -> dict[tuple[str, str], dict[str, Path]]:
+    """The songs with a file whose name holds `text`, each with all of its parts."""
+    return {key: parts for key, parts in groups.items() if any(_named(p, text) for p in parts.values())}
 
 
 def _convert_stems(parts: dict[str, Path], output: Path | None, outdir: Path, args, skip_existing: bool = False) -> int:
@@ -129,7 +139,9 @@ def _main_align(args, sources: list[Path]) -> int:
                 folder = src if len(sources) == 1 else None
             else:
                 given.append(src.resolve())
-        songs = _song_groups(given)
+        songs = _chosen(_song_groups(given), args.filter)
+        if args.filter and not songs:
+            raise PackError(f"no song's file name holds '{args.filter}'")
         # a folder of one song with -o naming a .mpak is that song, written to that file
         one_file = len(songs) == 1 and str(args.output or "").lower().endswith(".mpak")
         if args.align_to_gtss and folder and songs and not one_file:
@@ -179,7 +191,11 @@ def _each_song(args, groups: dict[tuple[str, str], dict[str, Path]], full_song) 
 
 def _main_stems(args, src: Path) -> int:
     if src.is_dir() and not (src / "info.plist").is_file():  # a folder of songs: every song that has all its parts
-        return _each_song(args, _song_groups(_find_inputs(src)), _convert_stems)
+        songs = _chosen(_song_groups(_find_inputs(src)), args.filter)
+        if args.filter and not songs:
+            print(f"error: no song's file name holds '{args.filter}'", file=sys.stderr)
+            return 1
+        return _each_song(args, songs, _convert_stems)
     # one song: its other parts are the zips beside it
     info = peek_info(src)
     if not info:
@@ -223,6 +239,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--systems-per-page", type=int, default=7, help="systems of music on each PDF page (default 7)")
     ap.add_argument("--quality", type=int, default=90, help="JPEG quality of the PDF pages, 1-95 (default 90)")
     ap.add_argument("--format", choices=sorted(AUDIO_FORMATS), default="m4a", help="audio format for recordings: m4a (AAC, smaller) or flac (lossless) (default m4a)")
+    ap.add_argument("--filter", metavar="TEXT", help="with a folder of songs, only those whose file name holds this text, such as 'dream theater'; case, spaces, underscores and punctuation are ignored")
     ap.add_argument("--overwrite", action="store_true", help="with a folder of songs, convert every song again instead of skipping those whose .mpak already exists")
     ap.add_argument("--stem", action="store_true", help="build the pack from the stems of every part (guitar, bass, drums, keys and vocals) instead of the Band track, so a reader can play any mix of them. Needs the zip of every part of the song, in the folder given or beside the zip given")
     ap.add_argument("--align-to", metavar="FILE", help="a .mpak with a Guitar Pro score and audio, or a .gp file with embedded audio: writes that score and audio as a .mpak with the song's stems as its default audio, their sync points moved from the audio's, and Jammit's PDF scores. Needs the zip of every part of the song, as --stem does")
@@ -254,6 +271,11 @@ def _run(args) -> int:
         return _main_stems(args, src)
     if src.is_dir() and not (src / "info.plist").is_file():
         inputs = _find_inputs(src)
+        if inputs and args.filter:
+            inputs = [p for p in inputs if _named(p, args.filter)]
+            if not inputs:
+                print(f"error: no file name holds '{args.filter}'", file=sys.stderr)
+                return 1
         if inputs:
             outdir = Path(args.output) if args.output else Path(".")
             outdir.mkdir(parents=True, exist_ok=True)

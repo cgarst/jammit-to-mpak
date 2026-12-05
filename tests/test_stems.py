@@ -8,7 +8,7 @@ import pytest
 
 from jammit_to_mpak.audio import mix_level_db
 from jammit_to_mpak.catalog import ALL_PARTS, expected_parts
-from jammit_to_mpak.cli import main
+from jammit_to_mpak.cli import _named, main
 from jammit_to_mpak.convert import convert
 from jammit_to_mpak.jcf import load, peek_info
 from fixtures import make_jcf, write_tone
@@ -135,3 +135,18 @@ def test_cli_catalog_subset_parts(tmp_path, capsys):
     (songs / "hon_vocals.jcf.zip").unlink()
     assert main([str(songs / "hon_keys.jcf.zip"), "--stem", "-o", str(tmp_path / "fail.mpak")]) == 1
     assert "missing vocals" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("mode", [[], ["--stem"], ["--align-to-gtss", "127.0.0.1:1"]])
+def test_a_filter_that_matches_nothing_is_an_error(tmp_path, capsys, mode):
+    songs = tmp_path / "songs"
+    songs.mkdir()
+    (songs / "1_Some_Band_Song_guitar.zip").write_bytes(b"")
+    assert main([str(songs), *mode, "-o", str(tmp_path / "out"), "--filter", "dream theater"]) == 1
+    assert "holds 'dream theater'" in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("text, found", [("dream theater", True), ("DreamTheater 6 00", True), ("", True),
+                                         (None, True), ("dokken", False)])
+def test_filter_names(text, found):
+    assert _named(Path("1_327_Dream_Theater_6_00_guitar.jcf.zip"), text) == found

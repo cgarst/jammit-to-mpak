@@ -103,7 +103,7 @@ def _get_job(url: str) -> dict:
     return job
 
 
-def _key(text: str) -> str:
+def name_key(text: str) -> str:
     """A name as it is compared: without case, accents, spaces or punctuation, and with "&" read as "and"."""
     plain = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
     plain = "".join(c for c in plain if not unicodedata.combining(c))
@@ -118,16 +118,16 @@ def _without_scene(title: str) -> str:
 def _title_rank(wanted: str, found: str) -> int:
     """2 for the same title, 1 when they differ only by a scene number before it, or when only one of them adds a note
     in brackets after it, such as "(Remastered)", else 0."""
-    if _key(wanted) == _key(found):
+    if name_key(wanted) == name_key(found):
         return 2
     wanted, found = _without_scene(wanted), _without_scene(found)
-    if _key(wanted) == _key(found):
+    if name_key(wanted) == name_key(found):
         return 1
     note = r"\s*(\([^()]*\)|\[[^\[\]]*\])\s*$"
     bare_wanted, bare_found = re.sub(note, "", wanted), re.sub(note, "", found)
     if (bare_wanted == wanted) == (bare_found == found):  # neither has a note, or both have one and they differ
         return 0
-    return 1 if _key(bare_wanted) == _key(bare_found) else 0
+    return 1 if name_key(bare_wanted) == name_key(bare_found) else 0
 
 
 def _after_numeral(title: str) -> str | None:
@@ -138,7 +138,7 @@ def _after_numeral(title: str) -> str | None:
 
 
 def _artist_key(artist: str) -> str:
-    return _key(re.sub(r"^the\s+", "", artist.strip(), flags=re.I))
+    return name_key(re.sub(r"^the\s+", "", artist.strip(), flags=re.I))
 
 
 def _is_by(artist: str, match: dict) -> bool:

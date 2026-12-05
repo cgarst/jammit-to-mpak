@@ -16,6 +16,16 @@ jcf2mpak ~/Jammit/songs -o ~/mpaks                                  # a folder o
 
 Needs Python 3.10+, Pillow, NumPy, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
 
+## Choosing songs from a folder (`--filter`)
+
+With a folder of songs, `--filter` limits the run to the songs whose file names hold a text. Case, spaces, underscores
+and punctuation are ignored, so `"dream theater"` matches `..._Dream_Theater_6_00_guitar.jcf.zip`. With `--stem` or
+`--align-to-gtss`, a song that matches keeps all of its parts.
+
+```
+jcf2mpak downloads --stem -o mpaks --filter "dream theater"
+```
+
 ## Logs
 
 Everything `jcf2mpak` prints, errors and tracebacks included, is also appended to `jcf2mpak.log` in the current directory (`--log FILE` for another file). Errors and tracebacks alone are appended to `jcf2mpak.errors.log` there too (`--error-log FILE`). Nothing trims or deletes either file, so they grow until you delete them.
