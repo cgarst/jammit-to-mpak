@@ -49,7 +49,7 @@ def test_waits_for_the_job_and_downloads_its_file(api, tmp_path):
     matched = {"query": "q", "artist": "AC/DC", "title": "T.N.T."}
     api.answers["/api/get"] = [(202, job("queued", matched=matched, source_url="https://tabs.invalid/s1"))]
     done = job("done", file="A/B - C.mpak", file_url="http://public.invalid/api/job/file?id=1&sig=x")
-    api.answers["/api/job"] = [(200, job("running", progress={"step": 1, "steps": 4, "name": "Tab", "percent": 55})),
+    api.answers["/api/job"] = [(200, job("running", progress={"step": 1, "steps": 4, "name": "Tab", "stage": "Fetching", "percent": 55})),
                                (503, {"error": "busy"}), (200, done)]
     api.answers["/api/job/file"] = [(200, b"data")]
     lines = []
@@ -61,7 +61,7 @@ def test_waits_for_the_job_and_downloads_its_file(api, tmp_path):
     assert api.asked[1] == "/api/job?id=1&token=SECRET"
     assert api.asked[-1] == "/api/job/file?id=1&sig=x"
     assert lines[1:3] == ["gtss matched: AC/DC - T.N.T.", "  song page: https://tabs.invalid/s1"]
-    assert "  step 1/4: Tab (50%)" in lines and not any("SECRET" in line for line in lines)
+    assert "  step 1/4: Fetching (50%)" in lines and not any("SECRET" in line for line in lines)
 
 
 @pytest.mark.parametrize("answer, message", [

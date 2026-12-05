@@ -95,8 +95,11 @@ def _describe(job: dict) -> str:
     progress = job.get("progress") or {}
     if job["status"] != "running" or not progress:
         return str(job["status"])
-    text = f"step {progress.get('step')}/{progress.get('steps')}: {progress.get('name') or progress.get('stage') or ''}"
-    if progress.get("percent") is not None:
+    percent = progress.get("percent")
+    # a step can have several stages, each with its own percentage: a percentage is shown with the stage it counts
+    label = (progress.get("stage") if percent is not None else None) or progress.get("name") or progress.get("stage")
+    text = f"step {progress.get('step')}/{progress.get('steps')}: {label or ''}"
+    if percent is not None:
         text += f" ({progress['percent'] // 10 * 10:.0f}%)"  # in tens, so that a line is not printed at every poll
     return text
 
