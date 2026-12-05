@@ -231,6 +231,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--recording", metavar="ID", help="with an .mpak to align to: the full mix recording to align to (default: its first original recording)")
     ap.add_argument("--keep-reference", action="store_true", help="with --align-to or --align-to-gtss: keep the reference's recordings, and the audio and sync points embedded in a .gp score (default: they are removed, so the stems are the only audio)")
     ap.add_argument("--log", metavar="FILE", default="jcf2mpak.log", help="file that everything printed is also appended to; it is kept until you delete it (default: jcf2mpak.log in the current directory)")
+    ap.add_argument("--error-log", metavar="FILE", default="jcf2mpak.errors.log", help="file that errors and tracebacks alone are also appended to; it is kept until you delete it (default: jcf2mpak.errors.log in the current directory)")
     args = ap.parse_args(argv)
     if args.align_to is not None and args.align_to_gtss is not None:
         ap.error("give --align-to or --align-to-gtss, not both")
@@ -241,7 +242,7 @@ def main(argv: list[str] | None = None) -> int:
             ap.error("--recording and --keep-reference need --align-to or --align-to-gtss")
         if len(args.input) > 1:
             ap.error("one input only, except with --align-to or --align-to-gtss")
-    with logged(Path(args.log)):
+    with logged(Path(args.log), Path(args.error_log)):
         return _run(args)
 
 

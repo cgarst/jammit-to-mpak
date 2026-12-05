@@ -16,9 +16,9 @@ jcf2mpak ~/Jammit/songs -o ~/mpaks                                  # a folder o
 
 Needs Python 3.10+, Pillow, NumPy, and `ffmpeg`/`ffprobe` on the PATH (Jammit's audio is AIFF-C IMA ADPCM, which ffmpeg decodes).
 
-## Log
+## Logs
 
-Everything `jcf2mpak` prints, errors and tracebacks included, is also appended to `jcf2mpak.log` in the current directory (`--log FILE` for another file). Nothing trims or deletes it, so it grows until you delete it.
+Everything `jcf2mpak` prints, errors and tracebacks included, is also appended to `jcf2mpak.log` in the current directory (`--log FILE` for another file). Errors and tracebacks alone are appended to `jcf2mpak.errors.log` there too (`--error-log FILE`). Nothing trims or deletes either file, so they grow until you delete them.
 
 ## What comes out
 
