@@ -1,6 +1,8 @@
 """Gets the file to align to from guitar-tab-sync-service (`--align-to-gtss`), which makes it as a job.
 
-A GET of `/api/get` starts the job, or finds the one already made for the song. The job's `status_url` is polled until
+A GET of `/api/get` starts the job, or finds the one already made for the song. It is first asked to take the first
+search result. When that is not a song of the wanted title, it is asked again without that, which lists its matches, and
+the closest one of the wanted title is asked for by its ID. The job's `status_url` is polled until
 its `status` is `done` or `failed`; a done job names its file in `file` and `file_url`.
 """
 from __future__ import annotations
@@ -9,13 +11,15 @@ import http.client
 import json
 import re
 import time
+import unicodedata
 import urllib.error
 import urllib.request
 from pathlib import Path
 from urllib.parse import parse_qsl, quote, urlencode, urljoin, urlsplit, urlunsplit
 
 # the full band pack: the score with the full mix, and no stems of its own
-_GET = "/api/get?q={}&first=1&output=band"
+_SEARCH = "/api/get?q={}&output=band"
+_SONG = "/api/get?song={}&output=band"
 POLL_SECONDS = 3.0
 TIMEOUT_SECONDS = 60  # of one request, not of the job
 MAX_POLL_FAILURES = 10  # in a row
@@ -24,7 +28,8 @@ _SUFFIXES = (".mpak", ".gp")
 
 
 class FetchError(Exception):
-    pass
+    body = None  # the service's JSON answer, when it refused with one
+    code = None  # and its HTTP status
 
 
 class _Unreachable(FetchError):
@@ -73,7 +78,9 @@ def _open(url: str):
             body = None
         message = body.get("error") if isinstance(body, dict) else None
         kind = _Unreachable if e.code >= 500 else FetchError
-        raise kind(f"{_shown(url)}: HTTP {e.code}: {message or e.reason}") from e
+        error = kind(f"{_shown(url)}: HTTP {e.code}: {message or e.reason}")
+        error.code, error.body = e.code, body
+        raise error from e
     except (OSError, http.client.HTTPException) as e:
         raise _Unreachable(f"{_shown(url)}: {getattr(e, 'reason', e)}") from e
 
@@ -89,6 +96,58 @@ def _get_job(url: str) -> dict:
     if not isinstance(job, dict) or not job.get("status"):
         raise FetchError(f"{_shown(url)}: the answer is not a job (it has no status)")
     return job
+
+
+def _key(text: str) -> str:
+    """A name as it is compared: without case, accents, spaces or punctuation, and with "&" read as "and"."""
+    plain = unicodedata.normalize("NFKD", text.casefold().replace("&", " and "))
+    plain = "".join(c for c in plain if not unicodedata.combining(c))
+    return re.sub(r"[\W_]+", "", plain) or "".join(text.split())
+
+
+def _title_rank(wanted: str, found: str) -> int:
+    """2 for the same title, 1 when only one of them adds a note in brackets, such as "(Remastered)", else 0."""
+    if _key(wanted) == _key(found):
+        return 2
+    note = r"\s*(\([^()]*\)|\[[^\[\]]*\])\s*$"
+    bare_wanted, bare_found = re.sub(note, "", wanted), re.sub(note, "", found)
+    if (bare_wanted == wanted) == (bare_found == found):  # neither has a note, or both have one and they differ
+        return 0
+    return 1 if _key(bare_wanted) == _key(bare_found) else 0
+
+
+def _artist_key(artist: str) -> str:
+    return _key(re.sub(r"^the\s+", "", artist.strip(), flags=re.I))
+
+
+def _matched(job: dict) -> tuple[str, str]:
+    """The artist and title of a job's song, each "" when the answer does not say."""
+    matched = job.get("matched") or {}
+    if matched.get("title"):
+        return str(matched.get("artist") or ""), str(matched["title"])
+    artist, dash, title = str(job.get("name") or "").partition(" - ")  # a job that was not started by a search
+    return (artist, title) if dash else ("", "")
+
+
+def _closest(url: str, artist: str, title: str, say) -> dict:
+    """The service's match for the search at `url` that has the wanted title, preferring the same artist."""
+    try:
+        _get_job(url)
+    except FetchError as e:
+        if e.code != 409 or not isinstance(e.body, dict):
+            raise
+        matches = [m for m in e.body.get("matches") or [] if isinstance(m, dict) and m.get("song")]
+    else:
+        raise FetchError(f"{_shown(url)}: the service did not list its matches")
+    for m in matches:
+        say(f"  option: {m.get('artist')} - {m.get('title')}")
+    fits = [m for m in matches if _title_rank(title, str(m.get("title") or ""))]
+    if not fits:
+        listed = "; ".join(f"{m.get('artist')} - {m.get('title')}" for m in matches) or "none"
+        raise FetchError(f"no match is titled '{title}' (the service offered: {listed})")
+    # max keeps the service's order between equals
+    return max(fits, key=lambda m: (_artist_key(str(m.get("artist") or "")) == _artist_key(artist),
+                                    _title_rank(title, str(m.get("title") or ""))))
 
 
 def _describe(job: dict) -> str:
@@ -141,17 +200,27 @@ def _file_name(job: dict) -> str:
     return name
 
 
-def fetch(address: str, token: str | None, search: str, folder: Path, say=print) -> Path:
-    """Asks the service at `address` for `search`, waits for the job, and saves its file in `folder`."""
-    url = server_url(address) + _GET.format(quote(search, safe=""))
-    if token:
-        url += "&" + urlencode({"token": token})
+def fetch(address: str, token: str | None, artist: str, title: str, folder: Path, say=print) -> Path:
+    """Asks the service at `address` for the song, waits for the job, and saves its file in `folder`. A song of another
+    title is not accepted; without a `title` to check, the first search result is."""
+    base = server_url(address)
+    auth = "&" + urlencode({"token": token}) if token else ""
+    search = base + _SEARCH.format(quote(" ".join(f"{artist} {title}".split()), safe=""))
+    url = search + "&first=1" + auth
     say(f"asking {_shown(url)}")
     job = _get_job(url)
+    chosen = None
+    if title.strip() and not _title_rank(title, _matched(job)[1]):
+        found = " - ".join(filter(None, _matched(job))) or "a song it does not name"
+        say(f"the first result is {found}, not '{title}'; looking at the other matches")
+        chosen = _closest(search + auth, artist, title, say)
+        url = base + _SONG.format(quote(str(chosen["song"]), safe="")) + auth
+        say(f"asking {_shown(url)}")
+        job = _get_job(url)
     if job.get("purged"):  # done once, but the service has deleted the files since
         say("the files of this song's job were deleted; running it again")
         job = _get_job(url + "&force=1")
-    matched = job.get("matched") or {}
+    matched = chosen or job.get("matched") or {}  # a song asked for by its ID comes back without `matched`
     name = f"{matched.get('artist')} - {matched.get('title')}" if matched else job.get("name") or "(no name given)"
     say(f"gtss matched: {name}")
     say(f"  song page: {job.get('source_url') or '(not given)'}")

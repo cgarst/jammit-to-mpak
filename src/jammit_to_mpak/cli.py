@@ -100,7 +100,7 @@ def _align_song(parts: dict[str, Path], output: Path | None, outdir: Path, args,
             return SKIPPED
         companions = [load(parts[p]) for p in expected if p != primary_part]
         with tempfile.TemporaryDirectory(prefix="jcf2mpak-api-") as tmp:
-            reference = (fetch(args.align_to_gtss, args.gtss_token, " ".join(f"{artist} {title}".split()), Path(tmp))
+            reference = (fetch(args.align_to_gtss, args.gtss_token, artist, title, Path(tmp))
                          if args.align_to_gtss else Path(args.align_to))
             report = build(primary, companions, reference, out,
                            audio_format=args.format, recording=args.recording, keep_reference=args.keep_reference,

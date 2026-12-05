@@ -42,7 +42,8 @@ def api(monkeypatch):
 
 def job(status, **more):
     # the service names itself by its public address, which is not the one used here
-    return {"status": status, "status_url": "http://public.invalid/api/job?id=1", **more}
+    matched = {"query": "q", "artist": "A", "title": "x"}
+    return {"status": status, "status_url": "http://public.invalid/api/job?id=1", "matched": matched, **more}
 
 
 def test_waits_for_the_job_and_downloads_its_file(api, tmp_path):
@@ -53,10 +54,10 @@ def test_waits_for_the_job_and_downloads_its_file(api, tmp_path):
                                (503, {"error": "busy"}), (200, done)]
     api.answers["/api/job/file"] = [(200, b"data")]
     lines = []
-    path = fetch(api.address, "SECRET", "AC/DC T.N.T. & more", tmp_path, lines.append)
+    path = fetch(api.address, "SECRET", "AC/DC", "T.N.T.", tmp_path, lines.append)
     assert path == tmp_path / "A_B - C.mpak" and path.read_bytes() == b"data"
     assert urlsplit(api.asked[0]).path == "/api/get"
-    assert parse_qs(urlsplit(api.asked[0]).query) == {"q": ["AC/DC T.N.T. & more"], "first": ["1"], "output": ["band"],
+    assert parse_qs(urlsplit(api.asked[0]).query) == {"q": ["AC/DC T.N.T."], "first": ["1"], "output": ["band"],
                                                       "token": ["SECRET"]}
     assert api.asked[1] == "/api/job?id=1&token=SECRET"
     assert api.asked[-1] == "/api/job/file?id=1&sig=x"
@@ -74,7 +75,7 @@ def test_waits_for_the_job_and_downloads_its_file(api, tmp_path):
 def test_errors(api, tmp_path, answer, message):
     api.answers["/api/get"] = [answer]
     with pytest.raises(FetchError, match=message) as e:
-        fetch(api.address, "SECRET", "x", tmp_path, lambda line: None)
+        fetch(api.address, "SECRET", "A", "x", tmp_path, lambda line: None)
     assert "SECRET" not in str(e.value)
 
 
@@ -82,7 +83,7 @@ def test_gives_up_when_the_status_cannot_be_had(api, tmp_path):
     api.answers["/api/get"] = [(202, job("queued"))]
     api.answers["/api/job"] = [(500, {"error": "broken"})]
     with pytest.raises(FetchError, match="broken"):
-        fetch(api.address, None, "x", tmp_path, lambda line: None)
+        fetch(api.address, None, "A", "x", tmp_path, lambda line: None)
     assert len(api.asked) == 1 + module.MAX_POLL_FAILURES
 
 
@@ -90,8 +91,49 @@ def test_a_purged_job_is_run_again(api, tmp_path):
     api.answers["/api/get"] = [(200, job("done", purged="2026-01-01T00:00:00Z")),
                                (202, job("done", file="a.mpak", file_url="/api/job/file?id=2"))]
     api.answers["/api/job/file"] = [(200, b"data")]
-    assert fetch(api.address, None, "x", tmp_path, lambda line: None).read_bytes() == b"data"
+    assert fetch(api.address, None, "A", "x", tmp_path, lambda line: None).read_bytes() == b"data"
     assert api.asked[1].endswith("&force=1") and "token" not in api.asked[-1]
+
+
+def option(song, artist, title):
+    return {"song": song, "artist": artist, "title": title}
+
+
+def test_another_title_is_replaced_by_the_closest_match(api, tmp_path):
+    wrong = job("queued", matched={"query": "q", "artist": "Steve Lukather", "title": "It Looks Like Rain"})
+    options = [option("1", "Steve Lukather", "It Looks Like Rain"), option("2", "Someone", "Can't Look Back"),
+               option("3", "Steve Lukather", "Cant Look Back")]
+    done = job("done", file="a.mpak", file_url="/api/job/file?id=3")
+    del done["matched"]
+    api.answers["/api/get"] = [(202, wrong), (409, {"error": "pick one", "matches": options}), (200, done)]
+    api.answers["/api/job/file"] = [(200, b"data")]
+    lines = []
+    fetch(api.address, "SECRET", "Steve Lukather", "Can't Look Back", tmp_path, lines.append)
+    asked = [parse_qs(urlsplit(path).query) for path in api.asked[:3]]
+    assert asked[0]["first"] == ["1"] and "first" not in asked[1]
+    assert asked[2] == {"song": ["3"], "output": ["band"], "token": ["SECRET"]}
+    assert "gtss matched: Steve Lukather - Cant Look Back" in lines and not any("SECRET" in line for line in lines)
+
+
+def test_no_match_of_the_title_is_an_error(api, tmp_path):
+    api.answers["/api/get"] = [(202, job("queued")),
+                               (409, {"error": "pick one", "matches": [option("1", "A", "Song (Part 2)")]})]
+    with pytest.raises(FetchError, match=r"no match is titled 'Song \(Part 1\)'.*A - Song \(Part 2\)"):
+        fetch(api.address, None, "A", "Song (Part 1)", tmp_path, lambda line: None)
+    assert len(api.asked) == 2
+
+
+@pytest.mark.parametrize("wanted, found, rank", [
+    ("Can't Look Back", "Can\u2019t Look Back", 2),
+    ("T.N.T.", "TNT", 2),
+    ("Rock & Roll", "Rock and Roll", 2),
+    ("Song", "Song (Remastered)", 1),
+    ("Song (Part 1)", "Song (Part 2)", 0),
+    ("Can't Look Back", "It Looks Like Rain", 0),
+    ("Song", "", 0),
+])
+def test_titles(wanted, found, rank):
+    assert module._title_rank(wanted, found) == rank
 
 
 def test_a_bad_address_is_refused(tmp_path, capsys):

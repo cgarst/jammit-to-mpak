@@ -273,7 +273,8 @@ def test_gtss_does_every_song_of_a_folder(song, tmp_path, monkeypatch, capsys):
     zip_dir(_set_artist_title(partial, "Lone Band", "Guitar Only"), songs / "c_guitar.jcf.zip")
     asked = []
 
-    def fake_fetch(address, token, search, folder):
+    def fake_fetch(address, token, artist, title, folder):
+        search = f"{artist} {title}"
         asked.append(search)
         if "No Match" in search:
             raise FetchError("nothing matched")
